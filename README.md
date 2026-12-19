@@ -1,10 +1,16 @@
-# caepy for NVGT
+# nvgt-libs
 
-CAEpy is a small audio game framework that started life as Python. This repo is the
-same framework in NVGT: one include per Python module, NVGT's own sound, window and
-input where they already do the job, and a playable example so you can hear it.
+Libraries for [NVGT](https://nvgt.dev), the Nonvisual Gaming Toolkit.
 
-Nothing here needs Python, `fmod.dll` or `win32gui.pyd`.
+## CAEpy
+
+The first one here is **CAEpy**, a small audio game framework that started life as
+Python. This is the same framework in NVGT: one include per Python module, NVGT's own
+sound, window and input where they already do the job, and a playable example so you
+can hear it rather than only read it.
+
+Nothing here needs Python, `fmod.dll` or `win32gui.pyd`. Drop `include/` next to your
+script, `#include` what you need, and add `using namespace caepy;`.
 
 ## Credit
 
