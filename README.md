@@ -1,0 +1,117 @@
+# caepy for NVGT
+
+CAEpy is a small audio game framework that started life as Python. This repo is the
+same framework in NVGT: one include per Python module, NVGT's own sound, window and
+input where they already do the job, and a playable example so you can hear it.
+
+Nothing here needs Python, `fmod.dll` or `win32gui.pyd`.
+
+## Credit
+
+- The original CAEpy framework is **CK Marion's** work, ported here with his permission.
+- The 2D/3D geometry and physics modules (`j2d`, `j3d`, `object`, `phys`, `group3d`,
+  `imap`) are CAEpy's ports of **Carter Temm's** [bgt_includes](https://github.com/cartertemm/bgt_includes)
+  collection, in particular the `bgrotation` set. The solidity constants and the
+  form/group design come from there.
+- `j3d.linePointIntersection` is credited inside the original archive to **"Bammer"**.
+- `linedist` is **Sun's** Java `Line2D` maths, carried through the same chain.
+
+The original CAEpy archive carried no licence file and no author name. CK Marion gave
+permission for this port and for it to live here; the upstream BGT material was
+published by its authors for the community. This repository is MIT licensed (see
+LICENSE) with the credits above kept intact.
+
+## What is in the box
+
+```
+include/            one .nvgt per CAEpy .py module
+examples/sound_maze/ a small playable game built on the framework
+tests/selftest.nvgt  headless checks for the ported maths and helpers
+```
+
+## Module map
+
+| CAEpy (Python) | Here | What happened |
+| --- | --- | --- |
+| `vector.py` | `include/vector.nvgt` | Ported onto NVGT's native `vector` type: `nv()`, `vecstr()`, `vlen()`, `vnorm()`, `vpow()`, `fromstring()`. The class itself is gone because NVGT has one. |
+| `linedist.py` | `include/linedist.nvgt` | Ported line for line. |
+| `imap.py` | `include/imap.nvgt` | Ported, minus the 360-entry sin/cos/tan lookup tables. NVGT's trig is native; the tables were a BGT speed trick. `rotate`, `rotate3d`, `cross`, `dot`, `uvec`, `sum_angles`, `dif_angles`, `vectorhash` all kept. |
+| `j2d.py` | `include/j2d.nvgt` | Ported: `rect`, `convex`, `circle`, `right_triangle`, `marmy`, `segs_intersect`, `triangle_contains`, `convex_contains`, `get_center`, `get_intersections`, `segs_intersection`, `toString`. |
+| `j3d.py` | `include/j3d.nvgt` | Ported: `form` base, `box`, `sphere`, `cylinder`, `mesh`, `linePointIntersection`, `linePlaneIntersection`. **`cone` is not ported**: its own `intersects()` is marked unfinished in the original (`# No. Wrong.`, `# GAH!`) and nothing else in the archive uses it. |
+| `object.py` | `include/object.nvgt` | Ported: `object`, the solidity constants, `new_object`, `default_movement`, the movement callback. |
+| `phys.py` | `include/phys.nvgt` | Ported: `collide` (box/sphere/cylinder/mesh branches), `collide_bcy`, `collide_bm`, `segs_intersection3d`, `contains`. **Not ported**: `contact_spaces` and `sphere_points`, the voxel solidity helpers, and the cone branches that went with `cone`. |
+| `group3d.py` | `include/group3d.nvgt` | Ported: `group3d` (add, move, translate, rotate, scale, bounds/envelope caching, contains, intersects), `new_group3d`, `get_center3d`. **Not ported**: the `heightfield`, `HNode` and `fobj` layers from the same file. |
+| `FiniteStateMachine.py` | `include/FiniteStateMachine.nvgt` | Ported: the `FiniteStateMachine` interface and the `FSM` class with its counter, `step` and the four hooks. |
+| `fsound.py` | `include/fsound.nvgt` | **Replaced by NVGT's native `sound`.** The `fsound` class stays as a thin wrapper with the BGT scales (volume in dB, pan -100..100, pitch in percent) so CAEpy-style code reads the same. `fmod.dll` is not used. |
+| `fsound_positioning.py` | `include/fsound_positioning.nvgt` | Ported: `convert`, `position_sound_1d/2d/3d` and their `custom_` versions. The original's FMOD 3D-channel fast path is dropped; NVGT's `sound_pool` does real 3D positioning. |
+| `fsound_pool.py` | `include/fsound_pool.nvgt` | **Replaced by NVGT's `include/sound_pool.nvgt`**, which is the same BGT design already used by the converted games. The module just includes it and lists the name mapping. |
+| `game.py` | `include/game.nvgt` | Ported: fps, dt, frame, the `tick`/`repaint`/`key_pressed`/`key_released` hooks. pygame's window and event queue are replaced by `show_window`, `ticks` and `wait`; keys are polled from a list the game registers with `watch_key`. |
+| `KeyC.py` | `include/KeyC.nvgt` | Ported: the eleven-button pad, its bit flags, press/release, the save string and `Arrows()`. Key codes are NVGT's `KEY_*` constants. |
+| `keyconfig.py` | `include/keyconfig.nvgt` | Ported: named bindings, press/release, the text file format, `key_code_from_name`, `key_name_from_code`, `load_keyconfig`. |
+| `JMenu.py` | `include/JMenu.nvgt` | Ported as it was: a menu model with items, values, selection and the sound-name hooks (`move`, `toggle`, `activate`, `error`). Speech is the caller's job. |
+| `quickdict.py` | `include/quickdict.nvgt` | Ported onto an NVGT `dictionary`: `gets/getn/geti/getf/getd/getV/setV/aset/aexists`. |
+| `pybes.py` | `include/pybes.nvgt` | Ported the parts NVGT does not already have: `string_to_number`, `string_left/right/trim_*`, `string_contains`, `string_split`, `string_replace`, `strandom`, `xor_bool`. `file_exists` and `directory_exists` are native. |
+| `stdlib.py` | `include/stdlib.nvgt` | Ported: the BGM crossfade (`playsong`, `getBGM`, `updatebgm`, `crossfade`), the `bgmusic` class and the small helpers (`between`, `vecstr`, `format_for_filename`). **Not ported**: the hex/noise sample builders, which built WAV bytes by hand. |
+| `multivarconv.bgt` | - | Not ported. It is a BGT source-formatting utility (split comma-separated variable declarations), not part of the framework. |
+| `fmod.dll`, `win32gui.pyd` | - | Not needed. NVGT has its own audio and window. |
+
+Everything lives in `namespace caepy`, so `using namespace caepy;` at the top of your
+script. Names that NVGT already defines were renamed to avoid clashes:
+`xor_bool` (the `^^` operator owns `xor`), `key_code_from_name` / `key_name_from_code`,
+`is_number_string`, and `vector`/`vecstr` helpers.
+
+## Where this port deliberately differs
+
+These are bugs in the archive that would have made the port useless, so they are fixed
+here and marked in the source:
+
+- `group3d.get_bounds()` stored half-extents, so a group's own `contains()` rejected its
+  children. It stores full extents now.
+- `object.default_movement()` returned the moved form and left the object where it was,
+  so a callback that ignored the return value never moved anything. It stores the
+  result on the object now.
+- `keyconfig.load()` split on `\n` after turning `\r` into `\n`, which left a blank line
+  after every entry, and then read from the wrong offset; the first binding came back
+  empty. It now normalises line endings, drops blank lines and reads from after the
+  count.
+
+## Building
+
+Grab NVGT 0.90.0-dev and compile the example:
+
+```
+nvgt -c examples/sound_maze/sound_maze.nvgt          # for this machine
+nvgt -c -p windows examples/sound_maze/sound_maze.nvgt  # for Windows
+```
+
+The product is a zip holding the executable, the NVGT libraries and the bundled
+`sounds` folder. `#pragma asset sounds` is already in the example, so the sounds travel
+with the build.
+
+Run the headless checks with `nvgt tests/selftest.nvgt`; it prints one line per check
+and exits with the number of failures.
+
+## The example: sound maze
+
+Find every beacon before the hunter finds you.
+
+- Arrows move, space grabs a beacon you are standing on, `s` says where you are,
+  escape quits.
+- Beacons are placed with NVGT's `sound_pool` in 3D. The hunter's growl is positioned
+  with the ported `position_sound_2d` pan/pitch maths, so both paths are exercised.
+- The menu is the ported `JMenu`, the bindings are the ported `keyconfig` (saved to
+  `keymap.txt` next to the exe), the hunter is the ported `FSM`, walls and collisions
+  are the ported `j3d`/`phys` forms, the wall set is a ported `group3d`, and the music
+  is the ported `bgm` crossfade from `stdlib`.
+
+## What is unproven
+
+- The Windows build compiles here but has not been run on Windows or heard through a
+  real sound card. This machine has no audio device at all: NVGT itself crashes on
+  `sound.load()` here, so every sound path (fsound, positioning, sound_pool, the BGM
+  crossfade) is compile-checked only. The maze logic, menu, keyconfig, collision and
+  FSM code ran headless without a crash; the first real audio run is on your machine.
+- `cone` and the `heightfield`/`fobj`/voxel solidity parts are not ported, so games
+  that leaned on those need work.
+- The geometry port is checked by `tests/selftest.nvgt` (58 checks), not by a game that
+  has been played to the end.
