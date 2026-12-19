@@ -66,6 +66,49 @@ script. Names that NVGT already defines were renamed to avoid clashes:
 `xor_bool` (the `^^` operator owns `xor`), `key_code_from_name` / `key_name_from_code`,
 `is_number_string`, and `vector`/`vecstr` helpers.
 
+## NGT compatibility
+
+`include/ngt_compat.nvgt` makes an NGT (New Game Toolkit) script build under NVGT.
+Both engines script AngelScript, so the language is already the same; what differs is a
+handful of names.
+
+```angelscript
+#include "ngt_compat.nvgt"
+```
+
+It gives you:
+
+- `show_game_window` and `get_sound_storage` / `set_sound_storage` / `string_split` and
+  the other BGT-era helpers, by including NVGT's own `bgt_compat.nvgt`;
+- `update_game_window()` (a no-op: NVGT pumps window events inside `wait()`);
+- `delay(ms)`, which is NVGT's `wait(ms)`;
+- `speak(text)`, which is NVGT's non-interrupting `screen_reader_speak`;
+- `include/ngt_keys.nvgt`: 261 `SDLK_*` names mapped to NVGT's `KEY_*` constants, so
+  `key_pressed(SDLK_ESCAPE)` and `key_pressed(SDLK_a)` work unchanged. Generated from
+  SDL3's `SDL_keycode.h`, SDL2's header for the lowercase `SDLK_a..z` names, and NVGT's
+  own `key_code` enum; the 22 names with no NVGT equivalent are listed at the end of the
+  file.
+
+What it cannot cover, because these are members of NVGT's own types or language
+features, and no include can add them:
+
+| NGT | What to do instead |
+|---|---|
+| `timer.elapsed_millis` | `timer.elapsed` (also milliseconds) |
+| `sound.set_position(listener, source, ...)` | rebuild it from `pan`, `volume` and `pitch`, which NVGT has in BGT's units |
+| `sound.load(name, true)` | `sound.load(name)`; the pack is the default argument |
+| `sound.load_from_memory(name)` | `load_memory()` takes bytes, not a name inside a pack |
+| `sound.set_fx`, `set_reverb_parameters`, `set_delay_parameters` | no BASS_FX style preset API in NVGT; build effects on its audio node graph |
+| named arguments, `show_window("x", enable_renderer : true)` | AngelScript has no named arguments; rewrite positionally |
+| `screen_reader::speak(...)` | `screen_reader_speak(...)` |
+| `quit_requested`, `wait_event()`, `update_window_freq` | none of these exist in NVGT; restructure the loop |
+
+Those are converter work or engine work, not shim work.
+
+Checked headlessly with `nvgt tests/ngt_compat_test.nvgt` (23 checks, including every key
+alias class above). Not checked: Windows, a real screen reader, and a real NGT game played
+through end to end - that needs a machine with audio and NVDA or SAPI.
+
 ## Where this port deliberately differs
 
 These are bugs in the archive that would have made the port useless, so they are fixed

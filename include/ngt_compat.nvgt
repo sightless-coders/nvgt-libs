@@ -1,0 +1,111 @@
+/* ngt_compat.nvgt - run NGT scripts under NVGT
+ *
+ * NGT (New Game Toolkit) and NVGT both script AngelScript, so most of an NGT
+ * script already compiles here. What differs is a handful of names: NGT spells
+ * the window functions, the frame pause and the speech call differently, it
+ * names its keys with SDL keycodes (SDLK_*) where NVGT uses SDL scancodes
+ * (KEY_*), and a few of its sound methods have no member on NVGT's sound type.
+ *
+ * Add it before the script:
+ *     #include "ngt_compat.nvgt"
+ *
+ * Everything here is either a free function or a constant, because that is all a
+ * script can add: AngelScript will not let a script add a member to a registered
+ * type. So the call sites that use a missing member have to be rewritten, and
+ * the converter emits calls to the helpers below:
+ *
+ *     timer.elapsed_millis            -> timer.elapsed (both milliseconds)
+ *     handle.set_position(13 args)    -> ngt_set_position(handle, ...)
+ *     handle.load_from_memory(name)   -> ngt_load_from_memory(handle, name)
+ *     handle.load(name, true)         -> handle.load(name); the pack is the default
+ *
+ * Deliberately NOT stubbed: set_fx, set_reverb_parameters and
+ * set_delay_parameters. NGT gets those from BASS_FX; NVGT has no preset effect
+ * API, only an audio node graph you build yourself. A no-op stub would compile
+ * and quietly drop the effect, which is the sort of silent failure that is worse
+ * than a build error. The converter should drop those calls with a marker
+ * comment and say so in its report, so the loss is visible at conversion time.
+ *
+ * Also not covered, because they are language features or missing engine pieces:
+ *   - named arguments, as in show_window("x", enable_renderer : true)
+ *   - screen_reader::speak(...), NGT's namespace statics
+ *   - quit_requested, wait_event(), update_window_freq
+ *
+ * NVGT - NonVisual Gaming Toolkit. This file is MIT licensed, like the rest of
+ * nvgt-libs.
+ */
+
+#include "bgt_compat.nvgt"
+#include "ngt_keys.nvgt"
+
+// NGT calls this after show_game_window() on every pass of its loop. In NVGT the
+// window and its events are pumped inside wait(), so there is nothing left to do
+// here. The one thing to know: an NGT loop that never calls wait() or delay()
+// will not see input, because nothing pumps the event queue.
+void update_game_window() {
+}
+
+// NGT's frame pause. NVGT calls the same thing wait().
+void delay(int ms) {
+	wait(ms);
+}
+
+// NGT's speak() is the screen reader, and it does not interrupt by default.
+bool speak(const string& in text) {
+	return screen_reader_speak(text, false);
+}
+
+// NGT's sound.set_position takes the listener and the source, a rotation and the
+// steps to apply, and does the whole calculation inside the engine. NVGT's sound
+// has no such member, but it does have pan, volume and pitch, in BGT's units
+// (pan and volume -100 to 100, pitch 100 = normal), which is what the result
+// needs. This is the same shape of maths BGT's own sound_positioning include
+// uses. It is an approximation of the engine-side routine, not a proven match:
+// compare it against a BGT build of the same game before trusting the exact
+// curve.
+bool ngt_set_position(sound@ s, float listener_x, float listener_y, float listener_z,
+                      float source_x, float source_y, float source_z, double rotation,
+                      float pan_step, float volume_step, float behind_pitch_decrease,
+                      float start_pan, float start_volume, float start_pitch) {
+	if (@s == null) return false;
+	double dx = source_x - listener_x;
+	double dy = source_y - listener_y;
+	double radians = rotation * 0.0174532925199433; // NGT passes degrees
+	double sideways = dx * cos(radians) + dy * sin(radians);
+	double forward = -dx * sin(radians) + dy * cos(radians);
+	float pan = float(start_pan + sideways * pan_step);
+	if (pan > 100) pan = 100;
+	if (pan < -100) pan = -100;
+	float volume = float(start_volume - abs(sideways) * volume_step);
+	if (volume < -100) volume = -100;
+	float pitch = float(start_pitch);
+	if (forward < 0) {
+		pitch = float(start_pitch - abs(forward) * behind_pitch_decrease);
+		if (pitch < 0) pitch = 0;
+	}
+	s.pan = pan;
+	s.volume = volume;
+	s.pitch = pitch;
+	return true;
+}
+
+// NGT loads a sound by name from the current sound storage (its pack) with
+// load_from_memory. NVGT's load_memory wants the bytes, so read them out of the
+// pack, or off disk when there is no pack, and hand them over.
+bool ngt_load_from_memory(sound@ s, const string& in name) {
+	if (@s == null) return false;
+	string data;
+	pack_file@ pack = cast<pack_file@>(sound_default_pack);
+	if (@pack != null) {
+		datastream@ stream = pack.get_file(name);
+		if (@stream != null) data = stream.read(uint(stream.available));
+	}
+	if (data == "") {
+		file f;
+		if (!f.open(name, "rb")) return false;
+		data = f.read();
+		f.close();
+	}
+	if (data == "") return false;
+	return s.load_memory(data);
+}

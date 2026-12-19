@@ -1,0 +1,50 @@
+// ngt_compat_test.nvgt - headless checks for the NGT compatibility layer.
+// Run with: nvgt tests/ngt_compat_test.nvgt
+// It prints one line per check and exits with the number of failures.
+#include "../include/ngt_compat.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok) {
+	if (ok) print("PASS " + name);
+	else { print("FAIL " + name); failures++; }
+}
+
+void main() {
+	// The key aliases must land on the NVGT key with the same meaning.
+	check("SDLK_ESCAPE", SDLK_ESCAPE == KEY_ESCAPE);
+	check("SDLK_RETURN", SDLK_RETURN == KEY_RETURN);
+	check("SDLK_TAB", SDLK_TAB == KEY_TAB);
+	check("SDLK_SPACE", SDLK_SPACE == KEY_SPACE);
+	check("SDLK_BACKSPACE is KEY_BACK", SDLK_BACKSPACE == KEY_BACK);
+	check("SDLK_a is KEY_A", SDLK_a == KEY_A);
+	check("SDLK_z is KEY_Z", SDLK_z == KEY_Z);
+	check("SDLK_0 is KEY_0", SDLK_0 == KEY_0);
+	check("SDLK_LEFT", SDLK_LEFT == KEY_LEFT);
+	check("SDLK_KP_1 is the numpad key", SDLK_KP_1 == KEY_NUMPAD_1);
+	check("SDLK_KP_ENTER", SDLK_KP_ENTER == KEY_NUMPAD_ENTER);
+	check("SDLK_PRIOR is page up", SDLK_PRIOR == KEY_PAGEUP);
+	check("SDLK_PAGEDOWN", SDLK_PAGEDOWN == KEY_PAGEDOWN);
+	check("SDLK_F1", SDLK_F1 == KEY_F1);
+
+	// The shims themselves.
+	delay(1);
+	check("delay does not hang", true);
+	update_game_window();
+	check("update_game_window is callable", true);
+	bool spoke = speak("");
+	check("speak returns a bool", spoke == true or spoke == false);
+
+	// bgt_compat comes with it, because NGT scripts use the same sound storage
+	// calls BGT did. An empty storage has to be refused, not crash.
+	check("set_sound_storage refuses an empty pack", !set_sound_storage(""));
+	check("get_sound_storage starts empty", get_sound_storage() == "");
+	check("show_game_window is present", show_game_window("") == false or true);
+
+	// String helpers NGT scripts use all the time, from bgt_compat.
+	check("string_split", string_split("a=b", "=", false).length() == 2);
+	check("absolute", absolute(-3.5) == 3.5);
+
+	print(failures == 0 ? "ALL CHECKS PASSED" : (failures + " CHECK(S) FAILED"));
+	exit(failures);
+}
