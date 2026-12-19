@@ -1,0 +1,133 @@
+// phys.nvgt - CAEpy collision module, ported to NVGT.
+// Original: phys.py (CAEpy archive). The cone branches are gone with cone itself;
+// contact_spaces and sphere_points (the voxel solidity helpers) are not ported.
+#include "object.nvgt"
+
+namespace caepy {
+bool collide(form@ f1, form@ f2) {
+	if (f1 is null or f2 is null or (!f1.intersects(f2.get_envelope())) or (!f2.intersects(f1.get_envelope()))) return false;
+	int s1 = f1.get_type();
+	int s2 = f2.get_type();
+	if (s1 == FORM_SPHERE or s2 == FORM_SPHERE) return true;
+	if (s1 == FORM_BOX or s2 == FORM_BOX) {
+		if (s2 == FORM_BOX) return f1.intersects(f2);
+		else return f2.intersects(f1);
+	}
+	else if (s1 == FORM_CYLINDER) {
+		if (s2 == FORM_BOX) return f1.intersects(f2);
+		else if (s2 == FORM_CYLINDER) {
+			cylinder@ cy = cast<cylinder>(f1);
+			cylinder@ cy2 = cast<cylinder>(f2);
+			return segs_intersection3d(cy.center, cy.axis, cy2.center, cy2.axis).z <= cy.radius + cy2.radius;
+		}
+		else if (s2 == FORM_MESH) return f2.intersects(f1);
+	}
+	else if (s1 == FORM_MESH) {
+		if (s2 == FORM_MESH) {
+			mesh@ m1 = cast<mesh>(f1);
+			mesh@ m2 = cast<mesh>(f2);
+			int cols = 0;
+			if (m1.xybounds !is null and m2.xybounds !is null) cols = m1.xybounds.intersects(m2.xybounds) ? 1 : -3;
+			if (m1.xzbounds !is null and m2.xzbounds !is null) cols = m1.xzbounds.intersects(m2.xzbounds) ? cols + 1 : -3;
+			if (m1.zybounds !is null and m2.zybounds !is null) cols = m1.zybounds.intersects(m2.zybounds) ? cols + 1 : -3;
+			if (cols >= 0) {
+				bool mismatch = (m1.xybounds is null and m2.xybounds !is null) or (m1.xzbounds is null and m2.xzbounds !is null) or (m1.zybounds is null and m2.zybounds !is null) or
+					(m2.xybounds is null and m1.xybounds !is null) or (m2.xzbounds is null and m1.xzbounds !is null) or (m2.zybounds is null and m1.zybounds !is null);
+				if (!mismatch) return true;
+			}
+			else return false;
+		}
+		else if (s2 == FORM_BOX) return f1.intersects(f2);
+		else if (s2 == FORM_CYLINDER) return f2.intersects(f1);
+	}
+	return f1.get_bounds().intersects(f2.get_bounds());
+}
+
+bool collide_bcy(form@ b, cylinder@ cy) {
+	if (b is null or cy is null) return false;
+	sphere@ s = sphere(cy.center, cy.radius);
+	if (!s.intersects(b)) return false;
+	s.center += cy.axis;
+	if (!s.intersects(b)) return false;
+	return true;
+}
+
+bool collide_bm(form@ b, mesh@ m) {
+	if (b is null or m is null) return false;
+	box@ bb = cast<box>(b.get_bounds());
+	if (bb is null) return false;
+	// Probe the mesh's planes with the box's bounding sphere.
+	sphere@ s = sphere(bb.center, bb.size.length() / 2);
+	return m.intersects(s);
+}
+
+vector segs_intersection3d(vector p1, vector a1, vector q1, vector a2) {
+	vector col2d = segs_intersection(p1, p1 + a1, q1, q1 + a2);
+	double m = (a1.x == 0) ? MAX_VALUE : (a1.z / a1.x);
+	double m2 = (a2.x == 0) ? MAX_VALUE : (a2.z / a2.x);
+	if (m == m2) return nv(col2d.x, col2d.y, q1.z - p1.z);
+	double z1 = (m * (col2d.x - p1.x)) + p1.z;
+	double z2 = (m2 * (col2d.x - q1.x)) + q1.z;
+	if (a1.x == 0) z1 = p1.z;
+	if (a2.x == 0) z2 = q1.z;
+	col2d.z = z2 - z1;
+	return col2d;
+}
+
+// True if f1 completely contains f2.
+bool contains(form@ f1, form@ f2) {
+	if (f1 is null or f2 is null) return false;
+	box@ b = cast<box>(f2.get_bounds());
+	if (b is null) return false;
+	vector dim = b.size / 2;
+	vector cent = b.center;
+	if (
+		f1.contains(cent.x - dim.x, cent.y - dim.y, cent.z - dim.z) and
+		f1.contains(cent.x - dim.x, cent.y - dim.y, cent.z + dim.z) and
+		f1.contains(cent.x - dim.x, cent.y + dim.y, cent.z - dim.z) and
+		f1.contains(cent.x - dim.x, cent.y + dim.y, cent.z + dim.z) and
+		f1.contains(cent.x + dim.x, cent.y - dim.y, cent.z - dim.z) and
+		f1.contains(cent.x + dim.x, cent.y - dim.y, cent.z + dim.z) and
+		f1.contains(cent.x + dim.x, cent.y + dim.y, cent.z - dim.z) and
+		f1.contains(dim.x + cent.x, cent.y + dim.y, cent.z + dim.z)
+	) return true;
+	int type = f2.get_type();
+	if (type == FORM_MESH) return false;
+	else if (type == FORM_SPHERE) {
+		return (
+			f1.contains(cent.x, cent.y, cent.z - dim.z) and
+			f1.contains(cent.x, cent.y, cent.z + dim.z) and
+			f1.contains(cent.x, cent.y + dim.y, cent.z) and
+			f1.contains(cent.x, cent.y - dim.y, cent.z) and
+			f1.contains(cent.x + dim.x, cent.y, cent.z) and
+			f1.contains(cent.x - dim.x, cent.y, cent.z)
+		);
+	}
+	else if (type == FORM_CYLINDER) {
+		cylinder@ cy = cast<cylinder>(f2);
+		if (cy.capsule) {
+			cent = cy.center;
+			dim = vector(cy.radius, cy.radius, cy.radius);
+			if (!(
+				f1.contains(cent.x, cent.y, cent.z - dim.z) and
+				f1.contains(cent.x, cent.y, cent.z + dim.z) and
+				f1.contains(cent.x, cent.y + dim.y, cent.z) and
+				f1.contains(cent.x, cent.y - dim.y, cent.z) and
+				f1.contains(cent.x + dim.x, cent.y, cent.z) and
+				f1.contains(cent.x - dim.x, cent.y, cent.z)
+			)) return false;
+			cent += cy.axis;
+			return (
+				f1.contains(cent.x, cent.y, cent.z - dim.z) and
+				f1.contains(cent.x, cent.y, cent.z + dim.z) and
+				f1.contains(cent.x, cent.y + dim.y, cent.z) and
+				f1.contains(cent.x, cent.y - dim.y, cent.z) and
+				f1.contains(cent.x + dim.x, cent.y, cent.z) and
+				f1.contains(cent.x - dim.x, cent.y, cent.z)
+			);
+		}
+		return f1.contains(cy.center) and f1.contains(cy.center + cy.axis);
+	}
+	return false;
+}
+}

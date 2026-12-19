@@ -1,0 +1,53 @@
+// game.nvgt - CAEpy game loop, ported to NVGT.
+// Original: game.py (CAEpy archive) drove pygame's window, clock and event queue.
+// NVGT owns the window and the event queue itself, so the loop here uses
+// show_window(), ticks() and wait() and polls the keys a game asks it to watch.
+namespace caepy {
+class game {
+	int fps = 50;
+	double dt = 20.0;
+	int frame = 0;
+	bool allow_alt_f4 = true;
+	bool running = false;
+	uint64 last_tick = 0;
+	array<uint> watched_keys;
+
+	game() { reset(50); }
+	game(int frames_per_second) { reset(frames_per_second); }
+
+	void reset(int frames_per_second) {
+		fps = frames_per_second;
+		dt = 1000.0 / fps;
+		frame = 0;
+	}
+
+	// Keys the loop should report through key_pressed_event/key_released_event.
+	void watch_key(uint k) { watched_keys.insert_last(k); }
+
+	void start(string title = "Game Window") {
+		show_window(title);
+		last_tick = ticks();
+		running = true;
+		while (running) {
+			uint64 now = ticks();
+			double elapsed = double(now - last_tick);
+			last_tick = now;
+			if (allow_alt_f4 and key_down(KEY_LALT) and key_pressed(KEY_F4)) { running = false; break; }
+			for (uint i = 0; i < watched_keys.length(); i++) {
+				if (key_pressed(watched_keys[i])) key_pressed_event(watched_keys[i]);
+				if (key_up(watched_keys[i])) key_released_event(watched_keys[i]);
+			}
+			tick(dt);
+			repaint();
+			frame++;
+			wait(5);
+		}
+	}
+
+	void quit() { running = false; }
+	void tick(double dt) {}
+	void repaint() {}
+	void key_pressed_event(uint k) {}
+	void key_released_event(uint k) {}
+}
+}

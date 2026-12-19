@@ -1,0 +1,11 @@
+// fsound_pool.nvgt - CAEpy sound pool, replaced by NVGT's own sound_pool.
+// Original: fsound_pool.py (CAEpy archive) reimplemented BGT's sound_pool on top of
+// fsound/fmod. NVGT ships include/sound_pool.nvgt, which is the same design
+// (reserve_slot, play_extended_1d/2d/3d, update_listener_2d/3d, sound_positioning),
+// already tested and used by converted games. So this module includes it instead of
+// porting a second copy. Code written against fsound_pool's item fields maps like so:
+//   sound_pool_item.x/y/z          -> sound_pool_item.x/y/z
+//   sound_pool_item.handle         -> sound_pool_item.handle (a native sound@)
+//   sound_pool.play_extended(...)  -> sound_pool.play_extended_1d/2d/3d(...)
+//   sound_pool.update_listener...  -> sound_pool.update_listener_2d/3d(...)
+#include "sound_pool.nvgt"

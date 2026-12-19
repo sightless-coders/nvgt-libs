@@ -1,0 +1,88 @@
+// KeyC.nvgt - CAEpy button pad, ported to NVGT.
+// Original: KeyC.py (CAEpy archive) mapped eleven logical buttons onto pygame key
+// codes and kept them in a bit field. Here the same eleven buttons map onto NVGT
+// key constants; the bit field and the save string are unchanged.
+namespace caepy {
+const int KC_A = 1;
+const int KC_B = 2;
+const int KC_C = 4;
+const int KC_D = 8;
+const int KC_L = 16;
+const int KC_R = 32;
+const int KC_U = 64;
+const int KC_X = 128;
+const int KC_Y = 256;
+const int KC_Z = 512;
+const int KC_START = 1024;
+const int KC_none = -1;
+
+class KeyC {
+	uint a = KEY_F, b = KEY_G, c = KEY_H, d = KEY_Z;
+	uint l = KEY_A, r = KEY_S, u = KEY_W;
+	uint x = KEY_R, y = KEY_T, z = KEY_Y, start = KEY_SPACE;
+	uint flags = 0;
+	int lastPressed = KC_none;
+
+	KeyC() { flags = 0; lastPressed = KC_none; }
+
+	int getKey(uint k) {
+		if (k == a) return KC_A;
+		if (k == b) return KC_B;
+		if (k == c) return KC_C;
+		if (k == d) return KC_D;
+		if (k == l) return KC_L;
+		if (k == r) return KC_R;
+		if (k == u) return KC_U;
+		if (k == x) return KC_X;
+		if (k == y) return KC_Y;
+		if (k == z) return KC_Z;
+		if (k == start) return KC_START;
+		return KC_none;
+	}
+	bool isKeyPressed(int k) { return k <= 0 ? false : ((flags & uint(k)) != 0); }
+	bool isKeyDown(int k) { return k <= 0 ? false : ((flags & uint(k)) != 0); }
+
+	int press(uint ke) {
+		int k = getKey(ke);
+		if (k <= 0) return KC_none;
+		if ((flags & uint(k)) == uint(k)) return KC_none;
+		flags |= uint(k);
+		lastPressed = k;
+		return k;
+	}
+	int release(uint ke) {
+		int k = getKey(ke);
+		if (k <= 0) return KC_none;
+		if ((flags & uint(k)) == 0) return KC_none;
+		flags &= ~uint(k);
+		return k;
+	}
+	string toString() {
+		return "" + a + " " + b + " " + c + " " + d + " " + l + " " + r + " " + u + " " + x + " " + y + " " + z + " " + start;
+	}
+	bool fromString(string str) {
+		array<string> parts = str.split(" ");
+		if (parts.length() < 11) return false;
+		a = uint(parse_int(parts[0])); b = uint(parse_int(parts[1])); c = uint(parse_int(parts[2])); d = uint(parse_int(parts[3]));
+		l = uint(parse_int(parts[4])); r = uint(parse_int(parts[5])); u = uint(parse_int(parts[6]));
+		x = uint(parse_int(parts[7])); y = uint(parse_int(parts[8])); z = uint(parse_int(parts[9])); start = uint(parse_int(parts[10]));
+		return true;
+	}
+}
+
+KeyC@ Arrows() {
+	KeyC@ ret = KeyC();
+	ret.a = KEY_SPACE; ret.b = KEY_RCTRL; ret.c = KEY_RALT; ret.d = KEY_DOWN;
+	ret.l = KEY_LEFT; ret.r = KEY_RIGHT; ret.u = KEY_UP; ret.x = KEY_LALT;
+	ret.y = KEY_TAB; ret.z = KEY_COMMA; ret.start = KEY_RETURN;
+	return ret;
+}
+
+KeyC@ KeyC_load(string str) {
+	KeyC@ ret = KeyC();
+	if (!ret.fromString(str)) return null;
+	return ret;
+}
+
+string KeyC_save(KeyC@ k) { return k is null ? "" : k.toString(); }
+}

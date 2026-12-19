@@ -1,0 +1,490 @@
+// j2d.nvgt - CAEpy 2D shape module, ported to NVGT.
+// Original: j2d.py (CAEpy archive), itself a port of Carter Temm's bgrotation 2D code.
+// Shapes are reference types here; every transform returns a new shape through a
+// shape@ handle, the way the Python version returned a new object.
+#include "vector.nvgt"
+#include "linedist.nvgt"
+#include "imap.nvgt"
+
+namespace caepy {
+const int SHAPE_UNKNOWN = 0;
+const int SHAPE_RECT = 1;
+const int SHAPE_ROUND = 2;
+const int SHAPE_POLY = 4;
+const int SHAPE_TRI = 5;
+const int SHAPE_OTHER = 8;
+const int SHAPE_ROUND_OTHER = SHAPE_OTHER | SHAPE_ROUND;
+const int SHAPE_RIGHT_TRIANGLE = 13;
+const int SHAPE_STAR = 16;
+
+double rad_limit(double theta) {
+	while (theta < 0) theta += 2 * PI;
+	while (theta >= 2 * PI) theta -= 2 * PI;
+	return theta;
+}
+
+vector new_vector(double x, double y, double z = 0) { return vector(x, y, z); }
+
+class shape {
+	int get_type() { return SHAPE_UNKNOWN; }
+	shape@ translate(double tx, double ty) { return null; }
+	shape@ rotate(double theta, double ox = 0, double oy = 0) { return null; }
+	shape@ scale(double sx, double sy) { return null; }
+	void set_translation(double tx, double ty) {}
+	void set_rotation(double theta, double ox = 0, double oy = 0) {}
+	void set_scale(double sx, double sy) {}
+	shape@ get_bounds() { return null; }
+	array<vector>@ get_points() { return null; }
+	bool seg_intersects(vector p1, vector p2) { return false; }
+	bool contains(double x, double y) { return false; }
+	bool contains(vector p) { return contains(p.x, p.y); }
+	bool intersects(shape@ s) { return false; }
+	void opAssign(shape@ s) {}
+	string str() { return "shape"; }
+}
+
+// Twice the signed area of (v1, v2, v3); the sign says which side v3 is on.
+double marmy(vector v1, vector v2, vector v3) {
+	return v1.x * (v2.y - v3.y) + v2.x * (v3.y - v1.y) + v3.x * (v1.y - v2.y);
+}
+
+bool segs_intersect(vector p1, vector p2, vector q1, vector q2) {
+	return ((marmy(p1, p2, q1) <= 0) != (marmy(p1, p2, q2) < 0)) and ((marmy(q1, q1, p1) <= 0) != (marmy(q1, q2, p2) < 0));
+}
+
+bool triangle_contains(vector a, vector b, vector c, vector p) {
+	bool dir = (marmy(a, b, p) <= 0);
+	return ((marmy(b, c, p) <= 0) == dir) and ((marmy(c, a, p) <= 0) == dir);
+}
+
+bool convex_contains(array<vector>@ points, vector p) {
+	int l = points.length();
+	if (l < 3) return false;
+	bool dir = (marmy(points[l - 1], points[0], p) <= 0);
+	for (int i = 1; i < l; i++) {
+		if (p == points[i]) return true;
+		if ((marmy(points[i - 1], points[i], p) <= 0) != dir) return false;
+	}
+	return true;
+}
+
+class rect : shape {
+	double x, y, width, height;
+	rect() { x = 0; y = 0; width = 0; height = 0; }
+	rect(double xx, double yy, double w, double h) { x = xx; y = yy; width = w; height = h; }
+	int get_type() { return SHAPE_RECT; }
+
+	bool collide_center(rect@ r) {
+		return (abs(this.x - r.x) * 2 <= (this.width + r.width)) and (abs(this.y - r.y) * 2 <= this.height + r.height);
+	}
+	bool contains(double xx, double yy) { return (abs(xx - x) * 2 <= width) and (abs(yy - y) * 2 <= height); }
+	bool contains(vector p) { return contains(p.x, p.y); }
+	bool seg_intersects(vector a, vector b) {
+		if (contains(a) or contains(b)) return true;
+		double w = width / 2.0, h = height / 2.0;
+		vector topleft = nv(x - w, y - h);
+		vector topright = nv(x + w, y - h);
+		vector bottomleft = nv(x - w, y + h);
+		vector bottomright = nv(x + w, y + h);
+		return segs_intersect(a, b, bottomright, topright) or segs_intersect(a, b, topright, topleft) or segs_intersect(a, b, topleft, bottomleft) or segs_intersect(a, b, bottomleft, bottomright);
+	}
+	bool triangle_intersects(vector a, vector b, vector c) {
+		if (contains(a) or contains(b) or contains(c)) return true;
+		if (triangle_contains(a, b, c, nv(x, y))) return true;
+		return seg_intersects(a, b) or seg_intersects(b, c) or seg_intersects(c, a);
+	}
+	array<vector>@ get_points() {
+		double w = width / 2, h = height / 2;
+		array<vector> ret = {nv(x - w, y - h), nv(x - w, y + h), nv(x + w, y + h), nv(x + w, y - h)};
+		return ret;
+	}
+	shape@ translate(double tx, double ty) { return rect(x + tx, y + ty, width, height); }
+	shape@ get_bounds() { return rect(x, y, width, height); }
+	shape@ rotate(double theta, double ox = 0, double oy = 0) {
+		theta = rad_limit(theta);
+		if (ox == x and oy == y) {
+			if (theta == 0 or theta == PI) return rect(x, y, width, height);
+			if (theta == PI / 2 or theta == 3 * PI / 2) return rect(x, y, height, width);
+		}
+		if (theta == 0) return rect(x, y, width, height);
+		array<vector>@ points = get_points();
+		vector o = nv(ox, oy);
+		convex@ ret = convex();
+		for (uint i = 0; i < points.length(); i++) ret.points.insert_last(caepy::rotate(points[i], o, theta));
+		ret.npoints = ret.points.length();
+		return ret;
+	}
+	shape@ scale(double sx, double sy) { return rect(x, y, abs(width * sx), abs(height * sy)); }
+	bool intersects(shape@ s) {
+		if (s is null) return false;
+		if (s.get_type() == SHAPE_RECT) return collide_center(cast<rect>(s));
+		else if ((s.get_type() & SHAPE_ROUND) == SHAPE_ROUND) return s.intersects(this);
+		array<vector>@ opoints = s.get_points();
+		if (opoints is null or opoints.length() == 0) return false;
+		vector lastp = opoints[opoints.length() - 1];
+		for (uint i = 0; i < opoints.length(); i++) {
+			if (contains(opoints[i])) return true;
+			if (seg_intersects(lastp, opoints[i])) return true;
+			lastp = opoints[i];
+		}
+		return false;
+	}
+	void opAssign(shape@ s) {
+		if (s !is null and s.get_type() == SHAPE_RECT) {
+			rect@ t = cast<rect>(s);
+			x = t.x; y = t.y; width = t.width; height = t.height;
+		}
+	}
+	void set_translation(double tx, double ty) { x += tx; y += ty; }
+	void set_rotation(double theta, double ox = 0, double oy = 0) {
+		theta = rad_limit(theta);
+		vector c = caepy::rotate(nv(x, y), nv(ox, oy), theta);
+		x = c.x; y = c.y;
+		double quadrant_rotation = theta / (PI / 2);
+		if (fmod(quadrant_rotation, 2) >= 0.5) { double temp = width; width = height; height = temp; }
+	}
+	void set_scale(double sx, double sy) { width *= abs(sx); height *= abs(sy); }
+	string str() { return toString(this); }
+}
+
+shape@ new_rect(double x, double y, double w, double h) { return rect(x, y, w, h); }
+shape@ rect_tl(double x, double y, double w, double h) { return rect(x + (w / 2), y + (h / 2), w, h); }
+
+class convex : shape {
+	array<vector> points;
+	int npoints = 0;
+	rect@ bounds = null;
+	convex() { npoints = 0; @bounds = null; }
+	void addPoint(double x, double y) { points.insert_last(nv(x, y)); npoints++; @bounds = null; }
+	shape@ get_bounds() {
+		if (bounds is null) {
+			if (npoints == 0) return rect(0, 0, 0, 0);
+			else if (npoints == 1) return rect(points[0].x, points[0].y, 0, 0);
+			double leftx = points[0].x, bottom = points[0].y, rightx = leftx, top = bottom;
+			for (int i = 1; i < npoints; i++) {
+				if (points[i].x < leftx) leftx = points[i].x;
+				if (points[i].x > rightx) rightx = points[i].x;
+				if (points[i].y < top) top = points[i].y;
+				if (points[i].y > bottom) bottom = points[i].y;
+			}
+			@bounds = cast<rect>(rect_tl(leftx, top, rightx - leftx, bottom - top));
+		}
+		return bounds;
+	}
+	array<vector>@ get_points() { return points; }
+	int get_type() { return SHAPE_POLY; }
+	shape@ translate(double tx, double ty) {
+		convex@ ret = convex();
+		for (uint i = 0; i < points.length(); i++) ret.points.insert_last(nv(points[i].x + tx, points[i].y + ty));
+		ret.npoints = npoints;
+		return ret;
+	}
+	shape@ rotate(double theta, double ox = 0, double oy = 0) {
+		theta = rad_limit(theta);
+		if (theta == 0) return this;
+		vector o = nv(ox, oy);
+		convex@ ret = convex();
+		for (uint i = 0; i < points.length(); i++) ret.points.insert_last(caepy::rotate(points[i], o, theta));
+		ret.npoints = npoints;
+		return ret;
+	}
+	shape@ scale(double sx, double sy) {
+		rect@ b = cast<rect>(get_bounds());
+		convex@ ret = convex();
+		for (uint i = 0; i < points.length(); i++) {
+			vector p = points[i];
+			ret.points.insert_last(nv(b.x + ((p.x - b.x) * sx), b.y + ((p.y - b.y) * sy)));
+		}
+		ret.npoints = npoints;
+		return ret;
+	}
+	bool contains(double xx, double yy) { return convex_contains(points, nv(xx, yy)); }
+	bool contains(vector p) { return convex_contains(points, p); }
+	bool seg_intersects(vector p1, vector p2) {
+		if (contains(p1) or contains(p2)) return true;
+		if (npoints == 0) return false;
+		vector lastp = points[npoints - 1];
+		for (int i = 0; i < npoints; i++) {
+			if (segs_intersect(lastp, points[i], p1, p2)) return true;
+			lastp = points[i];
+		}
+		return false;
+	}
+	bool intersects(shape@ s) {
+		if (s is null) return false;
+		if ((s.get_type() & SHAPE_ROUND) == SHAPE_ROUND) return s.intersects(this);
+		if (cast<rect>(get_bounds()).collide_center(cast<rect>(s.get_bounds())) == false) return false;
+		array<vector>@ opoints = s.get_points();
+		if (opoints is null or opoints.length() == 0) return false;
+		vector lastp = opoints[opoints.length() - 1];
+		for (uint i = 0; i < opoints.length(); i++) {
+			if (seg_intersects(lastp, opoints[i])) return true;
+			lastp = opoints[i];
+		}
+		return false;
+	}
+	void set_translation(double tx, double ty) {
+		for (uint i = 0; i < points.length(); i++) { points[i].x += tx; points[i].y += ty; }
+		if (bounds !is null) bounds.set_translation(tx, ty);
+	}
+	void set_rotation(double theta, double ox = 0, double oy = 0) {
+		vector o = nv(ox, oy);
+		theta = rad_limit(theta);
+		for (uint i = 0; i < points.length(); i++) points[i] = caepy::rotate(points[i], o, theta);
+		@bounds = null;
+	}
+	void set_scale(double sx, double sy) {
+		rect@ b = cast<rect>(get_bounds());
+		vector c = nv(b.x, b.y);
+		for (uint i = 0; i < points.length(); i++) {
+			vector p = points[i];
+			points[i] = nv(c.x + ((p.x - c.x) * sx), c.y + ((p.y - c.y) * sy));
+		}
+		@bounds = null;
+	}
+	void opAssign(shape@ s) {
+		if (s is null) { npoints = 0; points.resize(0); @bounds = null; }
+		else {
+			array<vector>@ p = s.get_points();
+			points.resize(0);
+			if (p !is null) for (uint i = 0; i < p.length(); i++) points.insert_last(p[i]);
+			npoints = points.length();
+			@bounds = null;
+		}
+	}
+	string str() { return toString(this); }
+}
+
+shape@ new_convex() { return convex(); }
+shape@ new_convex(array<vector>@ points) {
+	convex@ ret = convex();
+	for (uint i = 0; i < points.length(); i++) ret.points.insert_last(points[i]);
+	ret.npoints = points.length();
+	return ret;
+}
+
+class circle : shape {
+	double x, y, r = 1, r2 = 1;
+	rect@ bounds = null;
+	circle() { x = 0; y = 0; r = 1; r2 = 1; @bounds = null; }
+	circle(double cx, double cy, double rr) { x = cx; y = cy; r = rr; r2 = rr * rr; @bounds = null; }
+	int get_type() { return SHAPE_ROUND; }
+	void set_radius(double nr) { r = nr; r2 = nr * nr; @bounds = null; }
+	bool contains(double xx, double yy) { double d2 = ((xx - x) * (xx - x)) + ((yy - y) * (yy - y)); return d2 <= r2; }
+	bool contains(vector p) { return contains(p.x, p.y); }
+	shape@ get_bounds() {
+		if (bounds is null or bounds.x != x or bounds.y != y or bounds.width != r * 2) @bounds = cast<rect>(new_rect(x, y, r * 2, r * 2));
+		return bounds;
+	}
+	bool seg_intersects(vector p1, vector p2) { return Line2D_ptSegDistSq(p1.x, p1.y, p2.x, p2.y, x, y) <= r2; }
+	shape@ translate(double tx, double ty) { return circle(x + tx, y + ty, r); }
+	shape@ rotate(double theta, double ox = 0, double oy = 0) {
+		if (ox == x and oy == y) return this;
+		vector p = caepy::rotate(nv(x, y), nv(ox, oy), theta);
+		return circle(p.x, p.y, r);
+	}
+	shape@ scale(double sx, double sy) {
+		if (abs(sx) == abs(sy)) return circle(x, y, r * sy);
+		double s = math_max(abs(sx), abs(sy));
+		return circle(x, y, r * s);
+	}
+	bool intersects(shape@ s) {
+		if (s is null) return false;
+		if (cast<rect>(get_bounds()).collide_center(cast<rect>(s.get_bounds())) == false) return false;
+		if ((s.get_type() & SHAPE_ROUND) == SHAPE_ROUND) {
+			circle@ c = cast<circle>(s);
+			if (c !is null) {
+				double d2 = ((c.x - x) * (c.x - x)) + ((c.y - y) * (c.y - y));
+				return d2 <= ((r + c.r) * (r + c.r));
+			}
+			return true;
+		}
+		if (s.contains(x, y)) return true;
+		array<vector>@ opoints = s.get_points();
+		if (opoints is null or opoints.length() == 0) return false;
+		vector lastp = opoints[opoints.length() - 1];
+		for (uint i = 0; i < opoints.length(); i++) {
+			if (contains(lastp.x, lastp.y)) return true;
+			if (seg_intersects(lastp, opoints[i])) return true;
+			lastp = opoints[i];
+		}
+		return false;
+	}
+	array<vector>@ get_points() { return get_points(10); }
+	array<vector>@ get_points(int count) {
+		array<vector> ret;
+		for (int i = 0; i < count; i++) ret.insert_last(nv(x + (r * cos(i * PI / count)), y + (r * sin(i * PI / count))));
+		return ret;
+	}
+	void set_translation(double tx, double ty) { x += tx; y += ty; if (bounds !is null) bounds.set_translation(tx, ty); else @bounds = null; }
+	void set_rotation(double theta, double ox = 0, double oy = 0) {
+		vector p = caepy::rotate(nv(x, y), nv(ox, oy), rad_limit(theta));
+		x = p.x; y = p.y; @bounds = null;
+	}
+	void set_scale(double sx, double sy) {
+		double s = math_max(abs(sx), abs(sy));
+		r *= s; r2 = r * r;
+		if (bounds !is null) bounds.set_scale(s, s); else @bounds = null;
+	}
+	void opAssign(shape@ s) {
+		if (s !is null and s.get_type() == SHAPE_ROUND) {
+			circle@ c = cast<circle>(s);
+			if (c !is null) { x = c.x; y = c.y; r = c.r; r2 = c.r * c.r; }
+			@bounds = null;
+		}
+	}
+	string str() { return toString(this); }
+}
+
+shape@ new_circle(double x, double y, double r) { return circle(x, y, r); }
+
+class right_triangle : shape {
+	vector a, b;
+	right_triangle() { a = nv(); b = nv(); }
+	right_triangle(double x1, double y1, double x2, double y2) { a = nv(x1, y1); b = nv(x2, y2); }
+	right_triangle(vector p1, vector p2) { a = p1; b = p2; }
+	array<vector>@ get_points() { array<vector> ret = {a, b, nv(b.x, a.y)}; return ret; }
+	shape@ translate(double tx, double ty) { return right_triangle(a.x + tx, a.y + ty, b.x + tx, b.y + ty); }
+	shape@ rotate(double theta, double ox = 0, double oy = 0) { return new_convex(get_points()).rotate(theta, ox, oy); }
+	shape@ get_bounds() {
+		double leftx = a.x < b.x ? a.x : b.x;
+		double rightx = a.x < b.x ? b.x : a.x;
+		double top = a.y < b.y ? a.y : b.y;
+		double bottom = a.y < b.y ? b.y : a.y;
+		return rect_tl(leftx, top, rightx - leftx, bottom - top);
+	}
+	shape@ scale(double sx, double sy) {
+		rect@ r = cast<rect>(get_bounds());
+		vector c = nv(b.x, a.y);
+		vector center = (nv(r.x, r.y) + c) / 2;
+		vector a2 = nv(center.x + (sx * (a.x - center.x)), center.y + (sy * (a.y - center.y)));
+		vector b2 = nv(center.x + (sx * (b.x - center.x)), center.y + (sy * (b.y - center.y)));
+		return right_triangle(a2, b2);
+	}
+	bool seg_intersects(vector p1, vector p2) {
+		vector c = nv(b.x, a.y);
+		return triangle_contains(a, b, c, p1) or triangle_contains(a, b, c, p2) or segs_intersect(a, b, p1, p2) or segs_intersect(b, c, p1, p2) or segs_intersect(c, a, p1, p2);
+	}
+	bool intersects(shape@ s) {
+		if (s is null) return false;
+		vector c = nv(b.x, a.y);
+		if (cast<rect>(s.get_bounds()).triangle_intersects(a, b, c) == false) return false;
+		if (s.get_type() == SHAPE_RECT) return true;
+		if ((s.get_type() & SHAPE_ROUND) == SHAPE_ROUND) return s.intersects(this);
+		array<vector>@ opoints = s.get_points();
+		if (opoints is null or opoints.length() == 0) return false;
+		vector lastp = opoints[opoints.length() - 1];
+		for (uint i = 0; i < opoints.length(); i++) {
+			if (seg_intersects(lastp, opoints[i])) return true;
+			lastp = opoints[i];
+		}
+		return false;
+	}
+	bool seg_hypotenuse(vector p1, vector p2) { return segs_intersect(a, b, p1, p2); }
+	bool contains(double xx, double yy) { return triangle_contains(a, b, nv(b.x, a.y), nv(xx, yy)); }
+	bool contains(vector p) { return triangle_contains(a, b, nv(b.x, a.y), p); }
+	int get_type() { return SHAPE_RIGHT_TRIANGLE; }
+	void set_translation(double tx, double ty) { a.x += tx; b.x += tx; a.y += ty; b.y += ty; }
+	void set_rotation(double theta, double ox = 0, double oy = 0) {
+		vector o = nv(ox, oy);
+		theta = rad_limit(theta);
+		a = caepy::rotate(a, o, theta);
+		b = caepy::rotate(b, o, theta);
+	}
+	void set_scale(double sx, double sy) {
+		rect@ r = cast<rect>(get_bounds());
+		vector c = nv(b.x, a.y);
+		vector center = (nv(r.x, r.y) + c) / 2;
+		a = nv(center.x + (sx * (a.x - center.x)), center.y + (sy * (a.y - center.y)));
+		b = nv(center.x + (sx * (b.x - center.x)), center.y + (sy * (b.y - center.y)));
+	}
+	void opAssign(shape@ s) {
+		if (s is null) return;
+		if (s.get_type() == SHAPE_RIGHT_TRIANGLE) {
+			right_triangle@ rt = cast<right_triangle>(s);
+			if (rt !is null) { a = nv(rt.a.x, rt.a.y); b = nv(rt.b.x, rt.b.y); return; }
+		}
+		array<vector>@ p = s.get_points();
+		if (p is null or p.length() == 0) return;
+		vector pa = p[0];
+		for (uint i = 1; i < p.length(); i++) {
+			if (pa.x == p[i].x or pa.y == p[i].y) continue;
+			a = nv(pa.x, pa.y); b = nv(p[i].x, p[i].y);
+			return;
+		}
+	}
+	string str() { return toString(this); }
+}
+
+array<vector>@ get_intersections(shape@ s1, shape@ s2) {
+	array<vector> ret;
+	if (s1 is null or s2 is null) return ret;
+	array<vector>@ opoints = s2.get_points();
+	if (opoints is null or opoints.length() == 0) return ret;
+	uint l = opoints.length();
+	vector lastp = opoints[l - 1];
+	for (uint i = 0; i < l; i++) {
+		if (s1.seg_intersects(opoints[i], lastp)) {
+			if (ret.length() == 0 or !(ret[ret.length() - 1] == lastp)) ret.insert_last(lastp);
+			ret.insert_last(opoints[i]);
+		}
+		lastp = opoints[i];
+	}
+	return ret;
+}
+
+shape@ new_right_triangle(double x1, double y1, double x2, double y2) { return right_triangle(x1, y1, x2, y2); }
+shape@ new_right_triangle(vector a, vector b) { return right_triangle(a, b); }
+
+vector get_center(shape@ s) {
+	if (s is null) return nv(-1, -1, -1);
+	if (s.get_type() == SHAPE_RIGHT_TRIANGLE) {
+		right_triangle@ rt = cast<right_triangle>(s);
+		rect@ r = cast<rect>(rt.get_bounds());
+		vector c = nv(rt.b.x, rt.a.y);
+		return (nv(r.x, r.y) + c) / 2.0;
+	}
+	if (s.get_type() == SHAPE_RECT) { rect@ r = cast<rect>(s); return nv(r.x, r.y); }
+	if (s.get_type() == SHAPE_ROUND) { circle@ c = cast<circle>(s); return nv(c.x, c.y); }
+	rect@ b = cast<rect>(s.get_bounds());
+	if (b is null) return nv(-1, -1, -1);
+	return nv(b.x, b.y);
+}
+
+vector segs_intersection(vector p1, vector p2, vector q1, vector q2) {
+	vector d = p2 - p1;
+	vector e = q2 - q1;
+	double m = (d.x == 0) ? MAX_VALUE : (d.y / d.x);
+	double m2 = (e.x == 0) ? MAX_VALUE : (e.y / e.x);
+	if (m == m2) return nv(MAX_VALUE, MIN_VALUE);
+	double b2 = (e.x == 0) ? MAX_VALUE : (q1.y - (m2 * q1.x));
+	double b = (d.x == 0) ? MIN_VALUE : (p1.y - (m * p1.x));
+	double x = (d.x == 0) ? d.x : ((e.x == 0) ? e.x : ((b2 - b) / (m - m2)));
+	return nv(x, (d.x == 0) ? ((m2 * x) + b2) : ((m * x) + b));
+}
+
+string toString(shape@ s) {
+	if (s is null) return "None";
+	int t = s.get_type();
+	if (t == SHAPE_RECT) {
+		rect@ b = cast<rect>(s.get_bounds());
+		return "rect[" + b.x + ", " + b.y + ", " + b.width + ", " + b.height + "]";
+	}
+	if (t == SHAPE_ROUND) {
+		circle@ c = cast<circle>(s);
+		if (c !is null) return "circle at (" + c.x + ", " + c.y + "), r=" + c.r;
+	}
+	else if (t == SHAPE_POLY) {
+		convex@ p = cast<convex>(s);
+		if (p !is null) {
+			string ret = "convex with " + p.npoints + " vertices: ";
+			for (uint i = 0; i < p.points.length(); i++) {
+				if (i > 0) ret += ", ";
+				ret += "(" + p.points[i].x + ", " + p.points[i].y + ")";
+			}
+			return ret;
+		}
+	}
+	return "Shape with bounding " + toString(s.get_bounds());
+}
+}

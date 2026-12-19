@@ -1,0 +1,105 @@
+// JMenu.nvgt - CAEpy menu model, ported to NVGT.
+// Original: JMenu.py (CAEpy archive). It is a data model only: the game reads the
+// current item, changes values and plays whatever sound name the menu asks for
+// (move/toggle/activate/error). Speech is up to the caller, as it was originally.
+namespace caepy {
+const int MENU_ENTER = 0;
+const int MENU_VALUE_SELECT = 1;
+
+class MenuItem {
+	string label;
+	int type = MENU_ENTER;
+	int value = 0;
+	int min = 0, max = 1;
+	bool loop = true;
+	string values;
+	string select, change;
+	MenuItem@ submenu = null;
+
+	MenuItem() { init(); }
+	MenuItem(string txt) { init(); label = txt; }
+	MenuItem(string txt, int t) { init(); label = txt; type = t; }
+	void init() { max = 8; min = 0; label = ""; type = MENU_ENTER; value = 0; loop = false; }
+
+	string getValueLabel() {
+		if (values == "") return "" + value;
+		array<string> inef = values.split("\n", true, true);
+		if (value < 0 or value > int(inef.length()) - 1) return "" + value;
+		return inef[value];
+	}
+	string toString() {
+		string ret = label;
+		if (type == MENU_VALUE_SELECT) ret = label + ":  " + getValueLabel();
+		return ret;
+	}
+}
+
+class Menu {
+	array<MenuItem@> items;
+	bool allow_back = true;
+	string title;
+	Menu@ previous = null;
+	int selected = 0;
+	string toplay = "";
+	string move, toggle, activate, error;
+
+	Menu() { init(); }
+	Menu(string txt) { init(); title = txt; }
+	void init() { @previous = null; selected = 0; toplay = ""; }
+
+	void selectNext() {
+		selected++;
+		if (selected >= int(items.length())) selected = 0;
+		toplay = move;
+	}
+	void selectPrevious() {
+		selected--;
+		if (selected < 0) selected = int(items.length()) - 1;
+		toplay = move;
+	}
+	void changeBy(int dx) {
+		if (items.length() == 0) return;
+		MenuItem@ mi = items[selected];
+		if (mi.type != MENU_VALUE_SELECT) return;
+		mi.value += dx;
+		bool playSound = mi.loop;
+		if (mi.value < mi.min) { if (mi.loop) mi.value = mi.max; else mi.value = mi.min; }
+		else if (mi.value > mi.max) { if (mi.loop) mi.value = mi.min; else mi.value = mi.max; }
+		else playSound = true;
+		if (playSound) {
+			if (mi.change == "") toplay = toggle;
+			else toplay = mi.change;
+		}
+	}
+	MenuItem@ getCurrent() { return items.length() == 0 ? null : items[selected]; }
+	MenuItem@ get(int index) { return (index >= 0 and index < int(items.length())) ? items[index] : null; }
+	MenuItem@ add(string txt, int t = 0) {
+		MenuItem@ mi = MenuItem(txt, t);
+		items.insert_last(mi);
+		return mi;
+	}
+	string toString() {
+		string ret = " " + title + ":\n";
+		for (uint i = 0; i < items.length(); i++) {
+			if (i > 0) ret += "\n";
+			ret += items[i].toString();
+		}
+		return ret;
+	}
+	// Returns the item's value, or -0xEFFF when the item is not an enter item.
+	int follow() {
+		MenuItem@ mi = getCurrent();
+		if (mi is null) return -0xEFFF;
+		if (mi.type != MENU_ENTER) {
+			if (error != "") toplay = error;
+			return -0xEFFF;
+		}
+		if (mi.select == "") toplay = activate;
+		else toplay = mi.select;
+		return mi.value;
+	}
+}
+
+MenuItem@ newMenuItem(string txt, int t = 0) { return MenuItem(txt, t); }
+Menu@ newMenu(string txt) { return Menu(txt); }
+}

@@ -1,0 +1,44 @@
+// FiniteStateMachine.nvgt - CAEpy state machine module, ported to NVGT.
+// Original: FiniteStateMachine.py (CAEpy archive).
+namespace caepy {
+class FiniteStateMachine {
+	void setState(int s) {}
+	int getState() { return 0; }
+	void step(double dt) {}
+	void descending(double dt) {}
+	void fromAbove() {}
+	void ascending(double dt) {}
+	void fromBelow() {}
+	void always(double dt) {}
+	void addSound(string fn) {}
+}
+
+class FSM : FiniteStateMachine {
+	int state = 0;
+	double counter = 0.0;
+	array<string> sounds;
+	FSM() { reset(); }
+	void reset() { state = 0; counter = 0.0; }
+	void setState(int s) { state = s; }
+	int getState() { return state; }
+	void step(double dt) {
+		if (counter > 0.0) {
+			counter -= dt;
+			if (counter <= 0.0) { counter = 0.0; fromAbove(); }
+			else descending(dt);
+		}
+		else if (counter < 0.0) {
+			counter += dt;
+			if (counter >= 0.0) { counter = 0.0; fromBelow(); }
+			else ascending(dt);
+		}
+		always(dt);
+	}
+	void descending(double dt) {}
+	void fromAbove() { state = 0; }
+	void ascending(double dt) {}
+	void fromBelow() { state = 0; }
+	void always(double dt) {}
+	void addSound(string fn) { sounds.insert_last(fn); }
+}
+}

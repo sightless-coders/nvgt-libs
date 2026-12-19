@@ -1,0 +1,43 @@
+// pybes.nvgt - CAEpy BGT-style helpers, ported to NVGT.
+// Original: pybes.py (CAEpy archive), a shim of BGT function names for Python.
+// Most of it is built into NVGT already; the ones that are not are here.
+namespace caepy {
+bool xor_bool(bool a, bool b) { return (a and !b) or (b and !a); }
+
+double string_to_number(string x) {
+	if (is_number_string(x)) return parse_double(x);
+	return 0;
+}
+
+int string_contains(string a, string b, int i = 0) {
+	int pos = a.find(b, uint(i));
+	return pos < 0 ? -1 : pos;
+}
+string string_left(string a, int count) { return a.substr(0, count); }
+string string_right(string a, int count) {
+	int l = a.length();
+	return a.substr(l - count, count);
+}
+string string_trim_left(string a, int count) { return a.substr(count); }
+string string_trim_right(string a, int count) { return a.substr(0, a.length() - count); }
+
+array<string>@ string_split(string a, string b, bool all = true) { return a.split(b, all); }
+string string_replace(string source, string bad, string good, bool rall = true) { return source.replace(bad, good, rall); }
+string strandom(int a, int b) { return "" + random(a, b); }
+
+// file_exists and directory_exists are built into NVGT, so they are not repeated here.
+
+bool is_number_string(string s) {
+	s = s.trim_whitespace();
+	if (s.is_empty()) return false;
+	uint start = 0;
+	if (s.substr(0, 1) == "-" or s.substr(0, 1) == "+") start = 1;
+	bool dot = false;
+	for (uint i = start; i < s.length(); i++) {
+		string c = s.substr(i, 1);
+		if (c == ".") { if (dot) return false; dot = true; continue; }
+		if (c < "0" or c > "9") return false;
+	}
+	return true;
+}
+}

@@ -1,0 +1,207 @@
+// group3d.nvgt - CAEpy shape grouping module, ported to NVGT.
+// Original: group3d.py (CAEpy archive). The heightfield and fobj layers from the
+// original file are not ported (see readme).
+#include "phys.nvgt"
+
+namespace caepy {
+class group3d : form {
+	dictionary vars;
+	array<form@> children;
+	group3d@ parent = null;
+	vector center;
+	vector angle;
+	sphere@ envelope = null;
+	box@ bounds = null;
+
+	group3d() { center = vector(0, 0, 0); angle = vector(0, 0, 0); }
+	group3d(double x, double y, double z) { center = vector(x, y, z); angle = vector(0, 0, 0); }
+	int get_type() { return FORM_GROUP; }
+
+	form@ translate(double x, double y, double z) {
+		group3d@ ret = group3d(center.x + x, center.y + y, center.z + z);
+		copyto(ret);
+		for (uint i = 0; i < children.length(); i++) {
+			form@ c = children[i].translate(x, y, z);
+			ret.children.insert_last(c);
+			group3d@ g = cast<group3d>(c);
+			if (g !is null) @g.parent = ret;
+		}
+		return ret;
+	}
+	bool intersects(form@ s) {
+		if (s is null) return false;
+		if (envelope !is null and !s.intersects(envelope)) return false;
+		if (bounds !is null and !bounds.intersects(s)) return false;
+		for (uint i = 0; i < children.length(); i++) if (children[i].intersects(s)) return true;
+		return false;
+	}
+	form@ get_envelope() {
+		if (envelope !is null and center == envelope.center) return envelope;
+		vector edge = vector(0, 0, 0);
+		vector c = center;
+		for (uint i = 0; i < children.length(); i++) {
+			if (children[i] is null) continue;
+			sphere@ s = cast<sphere>(children[i].get_envelope());
+			if (s is null) continue;
+			vector c2 = s.center - c;
+			if (abs(c2.x) + s.radius > edge.x) edge.x = abs(c2.x) + s.radius;
+			if (abs(c2.y) + s.radius > edge.y) edge.y = abs(c2.y) + s.radius;
+			if (abs(c2.z) + s.radius > edge.z) edge.z = abs(c2.z) + s.radius;
+		}
+		@envelope = sphere(c.x, c.y, c.z, math_max(math_max(edge.x, edge.y), edge.z));
+		return envelope;
+	}
+	form@ get_bounds() {
+		if (bounds !is null and center == bounds.center) return bounds;
+		vector c = center;
+		vector s = vector(0, 0, 0);
+		for (uint i = 0; i < children.length(); i++) {
+			box@ b = cast<box>(children[i].get_bounds());
+			if (b is null) continue;
+			vector c2 = b.center - c;
+			c2.x = abs(c2.x); c2.y = abs(c2.y); c2.z = abs(c2.z);
+			c2 += b.size * 0.5;
+			if (c2.x > s.x) s.x = c2.x;
+			if (c2.y > s.y) s.y = c2.y;
+			if (c2.z > s.z) s.z = c2.z;
+		}
+		// The original stored half-extents here, which made contains() reject its own
+		// children. The port stores full extents.
+		s *= 2;
+		@bounds = box(c.x, c.y, c.z, s.x, s.y, s.z);
+		return bounds;
+	}
+	int add(form@ f, bool cache = false) {
+		if (f is null) return -1;
+		children.insert_last(f);
+		group3d@ child = cast<group3d>(f);
+		if (child !is null) @child.parent = this;
+		@envelope = null;
+		@bounds = null;
+		if (cache) { get_envelope(); get_bounds(); }
+		return children.length();
+	}
+	void refresh() {
+		@envelope = null;
+		@bounds = null;
+		get_envelope();
+		get_bounds();
+	}
+	void move(double x, double y, double z) {
+		center.x += x; center.y += y; center.z += z;
+		for (uint i = 0; i < children.length(); i++) children[i].move(x, y, z);
+		if (envelope !is null) envelope.move(x, y, z);
+		if (bounds !is null) bounds.move(x, y, z);
+	}
+	// Move the group's center to the average of its children.
+	vector localize() {
+		vector c = vector(0, 0, 0);
+		for (uint i = 0; i < children.length(); i++) c += get_center3d(children[i]);
+		if (children.length() > 0) c = c / children.length();
+		center = c;
+		return c;
+	}
+	bool is_valid() {
+		sphere@ s = cast<sphere>(get_envelope());
+		if (s is null) return false;
+		for (uint i = 0; i < children.length(); i++) if (!children[i].intersects(s)) return false;
+		return true;
+	}
+	bool contains(double x, double y, double z) {
+		if (bounds !is null and !bounds.contains(x, y, z)) return false;
+		else if (bounds is null and envelope !is null and !envelope.contains(x, y, z)) return false;
+		for (uint i = 0; i < children.length(); i++) {
+			if (children[i] is null) continue;
+			if (children[i].contains(x, y, z)) return true;
+		}
+		return false;
+	}
+	bool contains(vector v) { return contains(v.x, v.y, v.z); }
+	form@ rotate(double theta, double phi = 0) { return rotate_at(center, theta, phi); }
+	form@ rotate(vector o, double theta, double phi) { return rotate_at(o, theta, phi); }
+	form@ rotate(form@ o, double theta, double phi) {
+		box@ ob = cast<box>(o);
+		return rotate_at(ob is null ? vector(0, 0, 0) : ob.center, theta, phi);
+	}
+	form@ rotate_at(vector oc, double theta, double phi) {
+		group3d@ ret = group3d();
+		copyto(ret);
+		ret.center = caepy::rotate(center, oc, theta);
+		vector s = ret.center - oc;
+		double cosphi = cos(phi);
+		s.x *= cosphi; s.y *= cosphi; s.z *= sin(phi);
+		ret.center = oc + s;
+		for (uint i = 0; i < children.length(); i++) ret.add(children[i].rotate(box(oc, vector(0, 0, 0)), theta, phi));
+		vector na = sum_angles(ret.angle.x, ret.angle.z, cos(theta), sin(theta));
+		ret.angle.x = na.x;
+		ret.angle.z = na.y;
+		if (phi != 0) {
+			if (ret.angle.y == 0) ret.angle.y = sin(phi);
+			else ret.angle.y = sum_angles(sqrt(1.0 - (ret.angle.y * ret.angle.y)), ret.angle.y, cos(phi), sin(phi)).y;
+		}
+		return ret;
+	}
+	form@ rotate(form@ p, vector theta) {
+		box@ pb = cast<box>(p);
+		vector pc = pb is null ? vector(0, 0, 0) : pb.center;
+		group3d@ ret = group3d();
+		copyto(ret);
+		ret.center = rotate3d(center, pc, theta);
+		vector na = sum_angles(angle.x, angle.z, theta.x, theta.z);
+		ret.angle.x = na.x;
+		ret.angle.z = na.y;
+		if (theta.y != 0) {
+			if (ret.angle.y == 0) ret.angle.y = theta.y;
+			else ret.angle.y = sum_angles(sqrt(1.0 - (ret.angle.y * ret.angle.y)), ret.angle.y, sqrt(1.0 - (theta.y * theta.y)), theta.y).y;
+		}
+		for (uint i = 0; i < children.length(); i++) ret.add(children[i].rotate(p, theta), false);
+		return ret;
+	}
+	void set_scale(double sx, double sy, double sz) {
+		if (bounds !is null) bounds.set_scale(sx, sy, sz);
+		if (envelope !is null) envelope.set_scale(sx, sy, sz);
+		for (uint i = 0; i < children.length(); i++) {
+			children[i].set_scale(sx, sy, sz);
+			vector c = get_center3d(children[i]);
+			vector c2 = center - c;
+			vector c3 = vector(c2.x * sx, c2.y * sy, c2.z * sz);
+			children[i].move(c2.x - c3.x, c2.y - c3.y, c2.z - c3.z);
+		}
+	}
+	form@ scale(double sx, double sy, double sz) {
+		group3d@ ret = group3d();
+		copyto(ret);
+		if (bounds !is null) @ret.bounds = cast<box>(bounds.scale(sx, sy, sz));
+		if (envelope !is null) @ret.envelope = cast<sphere>(envelope.scale(sx, sy, sz));
+		for (uint i = 0; i < children.length(); i++) {
+			form@ child = children[i].scale(sx, sy, sz);
+			vector c = get_center3d(children[i]);
+			vector c2 = center - c;
+			vector c3 = vector(c2.x * sx, c2.y * sy, c2.z * sz);
+			child.move(c2.x - c3.x, c2.y - c3.y, c2.z - c3.z);
+			ret.add(child);
+		}
+		ret.center = center;
+		return ret;
+	}
+	void copyto(group3d@ ret) {
+		if (ret is null) return;
+		ret.vars = vars;
+		ret.angle = angle;
+	}
+	string str() { return "group3d at " + vecstr(center) + " with " + children.length() + " children"; }
+}
+
+group3d@ new_group3d(double x = 0, double y = 0, double z = 0) { return group3d(x, y, z); }
+
+vector get_center3d(form@ f) {
+	if (f is null) return nv(-1, -1, -1);
+	int s = f.get_type();
+	if (s == FORM_SPHERE) { sphere@ o = cast<sphere>(f); return o.center; }
+	if (s == FORM_BOX) { box@ o = cast<box>(f); return o.center; }
+	if (s == FORM_GROUP) { group3d@ o = cast<group3d>(f); return o.center; }
+	if (s == FORM_CYLINDER) { cylinder@ o = cast<cylinder>(f); return o.center + (o.axis / 2.0); }
+	box@ b = cast<box>(f.get_bounds());
+	return b is null ? nv(-1, -1, -1) : b.center;
+}
+}

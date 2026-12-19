@@ -1,0 +1,34 @@
+// vector.nvgt - CAEpy vector module, ported to NVGT.
+// Original: vector.py (CAEpy archive). NVGT has a native `vector` value type with
+// x/y/z, operators, length() and normalize(), so this module is a thin layer over it
+// instead of a class of its own.
+namespace caepy {
+const double PI = 3.1415926535897932384626433832795;
+const double MAX_VALUE = 1.7976931348623157e308;
+const double MIN_VALUE = 4.9e-324;
+
+vector nv(double x = 0, double y = 0, double z = 0) { return vector(x, y, z); }
+
+string vecstr(vector v) { return "(" + v.x + ", " + v.y + ", " + v.z + ")"; }
+
+double vlen(vector v) { return v.length(); }
+
+vector vnorm(vector v) {
+	double l = v.length();
+	if (l == 0) return vector(0, 0, 0);
+	return vector(v.x / l, v.y / l, v.z / l);
+}
+
+vector vpow(vector v, double p) { return vector(pow(v.x, p), pow(v.y, p), pow(v.z, p)); }
+
+vector fromstring(const string&in txt) {
+	string t = txt;
+	if (t.starts_with("(")) t = t.substr(1, t.length() - 2);
+	array<string> parts = t.split(", ");
+	if (parts.length() < 2) return vector(0, 0, 0);
+	double x = parse_double(parts[0]);
+	double y = parse_double(parts[1]);
+	double z = parts.length() > 2 ? parse_double(parts[2]) : 0;
+	return vector(x, y, z);
+}
+}

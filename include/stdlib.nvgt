@@ -1,0 +1,117 @@
+// stdlib.nvgt - CAEpy music and small helpers, ported to NVGT.
+// Original: stdlib.py (CAEpy archive). The BGM crossfade is ported; the hex/noise
+// sample builders are not (NVGT plays audio files and load_pcm buffers directly).
+#include "quickdict.nvgt"
+#include "pybes.nvgt"
+#include "fsound.nvgt"
+
+namespace caepy {
+class bgmusic {
+	fsound@ snd = null;
+	double pitch = 1.0;
+	double volume = 1.0;
+	bool playing = false;
+	string filename;
+
+	bgmusic() {}
+	bgmusic(string fn) { load_music_file(fn); }
+
+	bool load_music_file(string fn) {
+		filename = fn;
+		@snd = fsound(fn);
+		return snd.get_active() or snd.get_length() > 0;
+	}
+	void set_volume(double v) {
+		if (v == volume or snd is null) return;
+		snd.set_volume((v + 50) * 2.0 - 100);
+		volume = v;
+	}
+	double get_volume() { return volume; }
+	void set_pitch(double p) { set_pitch_bend(p); }
+	void set_pitch_bend(double p) {
+		if (snd is null or pitch == p) return;
+		snd.set_pitch(p);
+		pitch = p;
+	}
+	void pause() { if (snd !is null) snd.pause(); playing = false; }
+	void play() { if (snd !is null) snd.play(); playing = true; }
+	void stop() { if (snd !is null) snd.stop(); playing = false; }
+	void play_looped() { if (snd !is null) snd.play_looped(); playing = true; }
+	void seek(double pos) { if (snd !is null) snd.seek(pos); }
+	void close() { if (snd !is null) snd.close(); @snd = null; playing = false; }
+}
+
+bgmusic@ bgm = null;
+bgmusic@ nextbgm = null;
+string curbgm = "", nextTrack = "";
+double fade = 0;
+dictionary preloads;
+
+void playsong(string fn, bool loop = true) {
+	if (curbgm != fn or bgm is null) {
+		if (bgm !is null) bgm.stop();
+		@bgm = getBGM(fn);
+		curbgm = fn;
+		nextTrack = fn;
+		bgm.set_volume(getf("BGMVolume"));
+		fade = 0;
+	}
+	if (bgm !is null and !bgm.playing) {
+		if (loop) bgm.play_looped();
+		else bgm.play();
+	}
+}
+
+bgmusic@ getBGM(string fn) {
+	if (preloads.exists(fn)) return cast<bgmusic>(preloads[fn]);
+	bgmusic@ ret = bgmusic(fn);
+	preloads[fn] = ret;
+	return ret;
+}
+
+void updatebgm(bool fademe = true) {
+	if (bgm is null) @bgm = nextbgm;
+	if (bgm is null) return;
+	if (fade != 0 and fademe) {
+		bgm.set_volume(bgm.volume + fade);
+		if (fade > 0 and bgm.volume >= getf("BGMVolume")) fade = 0;
+	}
+	if (nextbgm !is null and nextbgm !is bgm and nextbgm.playing and fademe) {
+		nextbgm.set_volume(nextbgm.volume - fade);
+		if (bgm.volume <= -50 or !bgm.playing) {
+			bgm.stop();
+			@bgm = nextbgm;
+			curbgm = nextTrack;
+			if (bgm.volume < getf("BGMVolume")) fade = abs(fade);
+			else fade = 0;
+		}
+	}
+	else if (nextTrack != "" and nextTrack != curbgm) {
+		if (bgm.volume <= -50) playsong(nextTrack);
+		else if (fade < 0) bgm.set_volume(bgm.volume - fade);
+		else bgm.set_volume(bgm.volume - 1);
+	}
+}
+
+void crossfade(string fn, double f, bool loop = true) {
+	fade = -abs(f);
+	if (fn == curbgm) return;
+	if (nextTrack != fn and nextTrack != curbgm and nextbgm !is null and nextbgm !is bgm and nextbgm.playing) nextbgm.stop();
+	@nextbgm = getBGM(fn);
+	nextbgm.set_volume(-50);
+	if (loop) nextbgm.play_looped();
+	else nextbgm.play();
+	nextTrack = fn;
+}
+
+bgmusic@ load_music(string fn) { return bgmusic(fn); }
+
+string STR(double x) { return "" + x; }
+string vecstr(double x, double y, double z, int r = 1) { return "(" + x + ", " + y + ", " + z + ")"; }
+bool between(double x, double lowest, double highest, bool inclusive = true) {
+	if (inclusive) return x >= lowest and x <= highest;
+	return x > lowest and x < highest;
+}
+string format_for_filename(string fn) { return fn.replace(" ", "_").replace(":", "_"); }
+string format_from_filename(string fn) { return fn.replace("_", " "); }
+}

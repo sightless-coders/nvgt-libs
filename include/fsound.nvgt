@@ -1,0 +1,54 @@
+// fsound.nvgt - CAEpy sound object, ported to NVGT.
+// Original: fsound.py (CAEpy archive) wrapped FMOD Ex through pyfmodex to give a
+// BGT-style sound object. NVGT's native `sound` class already has BGT's scales
+// (volume in dB, pan -100..100, pitch in percent), so this class is a thin wrapper
+// kept so CAEpy-style code reads the same. fmod.dll is not needed any more.
+namespace caepy {
+class fsound {
+	sound@ snd = null;
+	string filename;
+
+	fsound() {}
+	fsound(string fn) { load(fn); }
+
+	bool load(string fn) {
+		filename = fn;
+		@snd = sound();
+		if (!snd.load(fn)) { @snd = null; return false; }
+		return true;
+	}
+	bool stream(string fn) { return load(fn); }
+
+	bool play(double offset = 0) {
+		if (snd is null) return false;
+		if (offset > 0) snd.seek(uint64(offset));
+		return snd.play();
+	}
+	bool play_looped(double offset = 0) {
+		if (snd is null) return false;
+		snd.looping = true;
+		return play(offset);
+	}
+	void pause() { if (snd !is null) snd.pause(); }
+	void stop() {
+		if (snd is null) return;
+		snd.stop();
+	}
+	void close() { if (snd !is null) snd.close(); @snd = null; }
+	bool seek(double offset) { return snd is null ? false : snd.seek(uint64(offset)); }
+
+	bool get_active() { return snd is null ? false : snd.active; }
+	bool get_playing() { return snd is null ? false : snd.playing; }
+	bool get_paused() { return snd is null ? false : snd.paused; }
+	double get_length() { return snd is null ? 0 : snd.length; }
+
+	double get_volume() { return snd is null ? -100 : snd.volume; }
+	void set_volume(double v) { if (snd !is null) snd.volume = v; }
+	double get_pan() { return snd is null ? 0 : snd.pan; }
+	void set_pan(double p) { if (snd !is null) snd.pan = p; }
+	double get_pitch() { return snd is null ? 100 : snd.pitch; }
+	void set_pitch(double p) { if (snd !is null) snd.pitch = p; }
+
+	void set_position_3d(double x, double y, double z) { if (snd !is null) snd.set_position_3d(x, y, z); }
+}
+}

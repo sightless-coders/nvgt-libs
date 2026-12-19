@@ -1,0 +1,61 @@
+// object.nvgt - CAEpy world object module, ported to NVGT.
+// Original: object.py (CAEpy archive), which still carried `#include "rotation.bgt"`.
+#include "j3d.nvgt"
+#include "FiniteStateMachine.nvgt"
+
+namespace caepy {
+// Solidity constants, kept with the original names.
+const int s_solid = 0;
+const int s_liquid = 1;
+const int s_hole = 2;
+const int s_special = 3;
+const int s_intangible = 4;
+
+funcdef void movement_callback(object@ o, vector v, vector angle, double dt, dictionary@ data);
+
+class object : FSM {
+	string name;
+	string holes;
+	form@ bounds;
+	vector v;
+	vector f;
+	vector angle;
+	movement_callback@ callback = null;
+	dictionary data;
+	bool flagged = false;
+	int type = s_solid;
+
+	object() { init(); }
+	object(string n) { init(); name = n; }
+	object(string n, form@ b) { init(); name = n; bounds = b; }
+	void init() { @bounds = sphere(0, 0, 0, 0.5); }
+	void set_callback(movement_callback@ mc) { @callback = mc; }
+	int geti(string k) { return data.exists(k) ? int(data[k]) : -1; }
+	double getd(string k) { return data.exists(k) ? double(data[k]) : -1.0; }
+	string gets(string k) { return data.exists(k) ? string(data[k]) : ""; }
+	void seti(string k, int val) { data[k] = val; }
+	void setd(string k, double d) { data[k] = d; }
+	void sets(string k, string s) { data[k] = s; }
+	void set(string k, int d) { data[k] = d; }
+	void always(double dt) {
+		if (callback !is null) callback(this, v, angle, dt, data);
+	}
+	form@ get_bounds() { return bounds is null ? null : bounds.get_bounds(); }
+	form@ get_envelope() { return bounds is null ? null : bounds.get_envelope(); }
+	bool intersects(form@ s) { return bounds is null ? false : bounds.intersects(s); }
+}
+
+object@ new_object(string n) { return object(n); }
+object@ new_object(string n, form@ f) { return object(n, f); }
+
+void default_movement(object@ o, vector v, vector angle, double dt, dictionary@ data) {
+	if (o is null) return;
+	form@ f = o.bounds;
+	if (f is null) return;
+	vector d = vector(v.x * cos(angle.x) * cos(angle.z), v.y * sin(angle.x) * cos(angle.z), v.z * sin(angle.z));
+	// The original returned the moved form and left the object where it was, so a
+	// callback that ignored the return value never moved anything. The port stores it.
+	@o.bounds = f.translate(d.x * dt, d.y * dt, d.z * dt);
+	o.v += o.f * dt;
+}
+}

@@ -1,0 +1,417 @@
+// j3d.nvgt - CAEpy 3D form module, ported to NVGT.
+// Original: j3d.py (CAEpy archive), a port of Carter Temm's bgrotation 3D code; the
+// line/point intersection routine is credited there to "Bammer".
+// box, sphere, cylinder and mesh are ported. cone is not: its own intersects() is
+// marked unfinished in the original and nothing in the archive uses it.
+#include "j2d.nvgt"
+
+namespace caepy {
+const int FORM_BOX = 0;
+const int FORM_SPHERE = 1;
+const int FORM_CONE = 2;
+const int FORM_CYLINDER = 3;
+const int FORM_MESH = 4;
+const int FORM_OTHER = 5;
+const int FORM_GROUP = 6;
+
+class form {
+	int get_type() { return FORM_OTHER; }
+	form@ translate(double dx, double dy, double dz) { return null; }
+	form@ rotate(double theta, double phi = 0) { return null; }
+	form@ rotate(form@ o, double theta, double phi) { return null; }
+	form@ rotate(form@ p, vector angle) { return null; }
+	form@ scale(double sx, double sy, double sz) { return null; }
+	void set_scale(double sx, double sy, double sz) {}
+	void move(double dx, double dy, double dz) {}
+	bool contains(double x, double y, double z) { return false; }
+	bool contains(vector p) { return contains(p.x, p.y, p.z); }
+	bool intersects(form@ s) { return false; }
+	form@ get_bounds() { return null; }
+	form@ get_envelope() { return null; }
+	string str() { return "form"; }
+}
+
+// Closest point on the segment (p1, p2) to pX. Ported as-is, including the odd
+// divide-by-0 guard the original keeps for a known bad distance value.
+vector linePointIntersection(vector p1, vector p2, vector pX) {
+	double u = ((pX.x - p1.x) * (p2.x - p1.x)) + ((pX.y - p1.y) * (p2.y - p1.y)) + ((pX.z - p1.z) * (p2.z - p1.z));
+	double dist = ((p2.x - p1.x) * (p2.x - p1.x)) + ((p2.y - p1.y) * (p2.y - p1.y)) + ((p2.z - p1.z) * (p2.z - p1.z));
+	if (dist == 0.0) return pX;
+	if (dist <= 0 or dist == 0.159999698400497) u = u / 0.159999698400497;
+	else u = u / dist;
+	vector t;
+	t.x = p1.x + u * (p2.x - p1.x);
+	t.y = p1.y + u * (p2.y - p1.y);
+	t.z = p1.z + u * (p2.z - p1.z);
+	return t;
+}
+
+class box : form {
+	vector center;
+	vector size;
+	box() { center = vector(0, 0, 0); size = vector(0, 0, 0); }
+	box(vector c, vector s) { center = c; size = s; }
+	box(double x, double y, double z, double w, double h, double d) { center = vector(x, y, z); size = vector(w, h, d); }
+	int get_type() { return FORM_BOX; }
+	bool contains(double x, double y, double z) { return contains(vector(x, y, z)); }
+	bool contains(vector p) {
+		vector d = (p - center) * 2;
+		return (abs(d.x) <= size.x and abs(d.y) <= size.y and abs(d.z) <= size.z);
+	}
+	bool intersects(form@ b) {
+		if (b is null) return false;
+		if (b.get_type() == FORM_SPHERE) {
+			sphere@ s = cast<sphere>(b);
+			double r2 = s.radius * 2;
+			box temp(center.x, center.y, center.z, size.x + r2, size.y + r2, size.z + r2);
+			return temp.contains(s.center);
+		}
+		form@ bb = (b.get_type() == FORM_BOX) ? b : b.get_bounds();
+		box@ bx = cast<box>(bb);
+		if (bx is null) return false;
+		vector c = (bx.center - center) * 2;
+		vector s = bx.size + size;
+		return (abs(c.x) <= s.x and abs(c.y) <= s.y and abs(c.z) <= s.z);
+	}
+	form@ get_bounds() { return box(center, size); }
+	void move(double dx, double dy, double dz) { center += vector(dx, dy, dz); }
+	form@ translate(double dx, double dy, double dz) { return box(center + vector(dx, dy, dz), size); }
+	form@ rotate(double theta, double phi = 0) {
+		box ret(center, size);
+		vector s = caepy::rotate(size, vector(0, 0, 0), theta);
+		ret.size = s;
+		if (phi != 0.0) {
+			ret.size *= cos(phi);
+			ret.size.z = size.z * sin(phi);
+		}
+		else ret.size.z = size.z;
+		return ret;
+	}
+	form@ rotate(form@ o, double theta, double phi) {
+		box@ ob = cast<box>(o);
+		vector oc = ob is null ? vector(0, 0, 0) : ob.center;
+		vector c = caepy::rotate(center, oc, theta);
+		if (phi == 0.0) c.z = center.z;
+		else {
+			c *= cos(phi);
+			c.z = (center.z - oc.z) * sin(phi) + oc.z;
+		}
+		box@ r = cast<box>(rotate(theta, phi));
+		return r.translate(c.x - center.x, c.y - center.y, c.z - center.z);
+	}
+	form@ rotate(form@ p, vector angle) {
+		box@ pb = cast<box>(p);
+		vector pc = pb is null ? vector(0, 0, 0) : pb.center;
+		vector c = rotate3d(center, pc, angle);
+		vector s = rotate3d(size, pc, angle);
+		return box(c.x, c.y, c.z, s.x, s.y, s.z);
+	}
+	form@ scale(double sx, double sy, double sz) {
+		return box(center.x, center.y, center.z, size.x * abs(sx), size.y * abs(sy), size.z * abs(sz));
+	}
+	void set_scale(double sx, double sy, double sz) { size.x *= abs(sx); size.y *= abs(sy); size.z *= abs(sz); }
+	form@ get_envelope() { return sphere(center, size.length() / 2); }
+	string str() { return "box at " + vecstr(center) + " size " + vecstr(size); }
+}
+
+class sphere : form {
+	vector center;
+	double radius = 1.0;
+	sphere() { center = vector(0, 0, 0); radius = 1.0; }
+	sphere(vector c, double r = 1.0) { center = c; radius = r; }
+	sphere(double x, double y, double z, double r = 1.0) { center = vector(x, y, z); radius = r; }
+	int get_type() { return FORM_SPHERE; }
+	bool contains(double x, double y, double z) {
+		vector p2 = vector(x - center.x, y - center.y, z - center.z);
+		return (p2.x * p2.x) + (p2.y * p2.y) + (p2.z * p2.z) <= radius * radius;
+	}
+	bool contains(vector p) {
+		vector p2 = p - center;
+		return (p2.x * p2.x) + (p2.y * p2.y) + (p2.z * p2.z) <= radius * radius;
+	}
+	bool intersects(form@ s) {
+		if (s is null) return false;
+		if (s.get_type() == FORM_SPHERE) {
+			sphere@ o = cast<sphere>(s);
+			vector c = o.center - center;
+			double r2 = o.radius + radius;
+			return ((c.x * c.x) + (c.y * c.y) + (c.z * c.z) <= r2 * r2);
+		}
+		return s.intersects(this);
+	}
+	form@ get_bounds() { return box(center, vector(2 * radius, 2 * radius, 2 * radius)); }
+	void move(double dx, double dy, double dz) { center += vector(dx, dy, dz); }
+	form@ translate(double dx, double dy, double dz) { return sphere(center + vector(dx, dy, dz), radius); }
+	form@ rotate(double theta, double phi = 0) { return sphere(center, radius); }
+	form@ rotate(form@ o, double theta, double phi) {
+		box@ ob = cast<box>(o);
+		vector oc = ob is null ? vector(0, 0, 0) : ob.center;
+		sphere@ ret = cast<sphere>(sphere(caepy::rotate(center, oc, theta), radius));
+		if (phi != 0.0) {
+			ret.center *= cos(phi);
+			ret.center.z = (center.z - oc.z) * sin(phi) + oc.z;
+		}
+		else ret.center.z = center.z;
+		return ret;
+	}
+	form@ rotate(form@ p, vector angle) {
+		box@ pb = cast<box>(p);
+		vector pc = pb is null ? vector(0, 0, 0) : pb.center;
+		return sphere(rotate3d(center, pc, angle), radius);
+	}
+	form@ scale(double sx, double sy, double sz) {
+		return sphere(center.x, center.y, center.z, radius * (abs(sx) + abs(sy) + abs(sz)) / 3.0);
+	}
+	void set_scale(double sx, double sy, double sz) { radius = radius * (abs(sx) + abs(sy) + abs(sz)) / 3.0; }
+	form@ get_envelope() { return sphere(center, radius); }
+	string str() { return "sphere at " + vecstr(center) + " r " + radius; }
+}
+
+class cylinder : form {
+	vector center;
+	vector axis;
+	double radius = 1.0;
+	bool capsule = false;
+	cylinder() { center = vector(0, 0, 0); axis = vector(0, 1, 0); radius = 1.0; capsule = false; }
+	cylinder(vector c, vector a, double r) { center = c; axis = a; radius = r; capsule = false; }
+	int get_type() { return FORM_CYLINDER; }
+	bool contains(double x, double y, double z) { return contains(vector(x, y, z)); }
+	bool contains(vector p) {
+		vector p2 = linePointIntersection(center, center + axis, p);
+		vector a = axis;
+		if (a.x == 0 and a.y == 0) return (p.z >= math_min(center.z, center.z + a.z) and p2.z <= math_max(center.z, center.z + a.z));
+		else if (a.x == 0 and a.z == 0) return (p.y >= math_min(center.y, center.y + a.y) and p.y <= math_max(center.y, center.y + a.y));
+		else if (a.y == 0 and a.z == 0) return (p.x >= math_min(a.x + center.x, center.x) and p.x <= math_max(center.x, center.x + a.x));
+		vector end = center + a;
+		vector angle = vnorm(a);
+		double ax = abs(angle.x * radius), ay = abs(angle.y * radius), az = abs(angle.z * radius);
+		array<vector> points = {nv(center.x - ay, center.y - ax), nv(center.x + ay, center.y + ax), nv(end.x + ay, end.y + ax), nv(end.x - ay, end.y - ax)};
+		if (!convex_contains(points, nv(p.x, p.y))) return false;
+		points[0] = nv(center.z - ay, center.y - az);
+		points[1] = nv(center.z + ay, center.y + az);
+		points[2] = nv(end.z + ay, end.y + az);
+		points[3] = nv(end.z - ay, end.y - az);
+		return convex_contains(points, nv(p.z, p.y));
+	}
+	bool intersects(form@ s) {
+		if (s is null) return false;
+		if (s.get_type() == FORM_SPHERE) {
+			sphere@ sp = cast<sphere>(s);
+			cylinder temp(center, axis, radius + sp.radius);
+			temp.capsule = capsule;
+			return temp.contains(sp.center) or ((!temp.capsule) and (sp.contains(temp.center) or sp.contains(temp.center + temp.axis)));
+		}
+		form@ bb = (s.get_type() == FORM_BOX) ? s : s.get_bounds();
+		box@ b = cast<box>(bb);
+		if (b is null) return false;
+		int cols = 0;
+		rect r(b.center.x, b.center.y, b.size.x + radius, b.size.y + radius);
+		vector ca = center + axis;
+		if (r.seg_intersects(center, ca)) cols = 1;
+		r.y = b.center.z;
+		r.height = b.size.z + radius;
+		if (r.seg_intersects(nv(center.x, center.z), nv(ca.x, ca.z))) cols++;
+		if (cols > 1) return true;
+		r.x = b.center.y;
+		r.width = b.size.y + radius;
+		if (r.seg_intersects(nv(center.y, center.z), nv(ca.y, ca.z))) cols++;
+		return cols > 1;
+	}
+	form@ get_bounds() {
+		return box(center + (axis / 2), vector(abs(axis.x) + (2 * radius), abs(axis.y) + (2 * radius), abs(axis.z) + (2 * radius)));
+	}
+	void move(double dx, double dy, double dz) { center += vector(dx, dy, dz); }
+	form@ translate(double dx, double dy, double dz) {
+		cylinder ret(center, axis, radius);
+		ret.capsule = capsule;
+		ret.move(dx, dy, dz);
+		return ret;
+	}
+	form@ rotate(double theta, double phi = 0) {
+		cylinder ret(center, axis, radius);
+		ret.capsule = capsule;
+		ret.axis = caepy::rotate(axis, vector(0, 0, 0), theta);
+		if (phi != 0.0) {
+			ret.axis *= cos(phi);
+			ret.axis.z = axis.z * sin(phi);
+		}
+		else ret.axis.z = axis.z;
+		return ret;
+	}
+	form@ scale(double sx, double sy, double sz) {
+		cylinder ret(center, axis, radius);
+		ret.capsule = capsule;
+		ret.axis.x *= sx; ret.axis.y *= sy; ret.axis.z *= sz;
+		return ret;
+	}
+	void set_scale(double sx, double sy, double sz) { axis.x *= sx; axis.y *= sy; axis.z *= sz; }
+	form@ get_envelope() {
+		box@ bounds = cast<box>(get_bounds());
+		return sphere(bounds.center, (axis.length() / 2) + radius);
+	}
+	string str() { return "cylinder at " + vecstr(center) + " axis " + vecstr(axis) + " r " + radius; }
+}
+
+class mesh : form {
+	string name;
+	rect@ xybounds = null;
+	rect@ xzbounds = null;
+	rect@ zybounds = null;
+	double theta = 0.0;
+	double phi = 0.0;
+	mesh() { name = ""; }
+	mesh(string n, rect@ xy, rect@ xz, rect@ zy) { name = n; @xybounds = xy; @xzbounds = xz; @zybounds = zy; }
+	int get_type() { return FORM_MESH; }
+	bool contains(double x, double y, double z) { return contains(vector(x, y, z)); }
+	bool contains(vector p) {
+		double x = p.x, y = p.y, z = p.z;
+		if (theta != 0.0) {
+			vector c = get_center();
+			vector r = caepy::rotate(vector(x, y, z), c, theta);
+			x = r.x; y = r.y; z = r.z;
+		}
+		return ((xybounds is null or xybounds.contains(x, y)) and (xzbounds is null or xzbounds.contains(x, z)) and (zybounds is null or zybounds.contains(z, y)));
+	}
+	bool intersects(form@ s) {
+		if (s is null) return false;
+		if (xybounds is null and xzbounds is null and zybounds is null) return false;
+		if (s.get_type() == FORM_SPHERE) {
+			sphere@ sp = cast<sphere>(s);
+			vector c = sp.center;
+			if (theta != 0.0) c = caepy::rotate(c, get_center(), theta);
+			circle cc(c.x, c.y, sp.radius);
+			if (xybounds !is null and !cc.intersects(xybounds)) return false;
+			cc.y = c.z;
+			if (xzbounds !is null and !cc.intersects(xzbounds)) return false;
+			cc.x = c.z; cc.y = c.y;
+			if (zybounds !is null and !cc.intersects(zybounds)) return false;
+			return true;
+		}
+		form@ bb = (s.get_type() == FORM_BOX) ? s : s.get_bounds();
+		box@ b = cast<box>(bb);
+		if (b is null) return false;
+		rect temp(b.center.x, b.center.y, b.size.x, b.size.y);
+		if (xybounds !is null and !xybounds.intersects(temp)) return false;
+		if (xzbounds !is null) {
+			temp.y = b.center.z; temp.height = b.size.z;
+			if (!xzbounds.intersects(temp)) return false;
+		}
+		if (zybounds !is null) {
+			temp.x = b.center.z; temp.y = b.center.y;
+			temp.width = b.size.z; temp.height = b.size.y;
+			if (!zybounds.intersects(temp)) return false;
+		}
+		return true;
+	}
+	vector get_center() {
+		vector ret = vector(0, 0, 0);
+		if (xybounds !is null) ret = nv(xybounds.x, xybounds.y);
+		if (xzbounds !is null) {
+			ret.z = xzbounds.y;
+			if (xybounds !is null) ret.x = (ret.x + xzbounds.x) / 2;
+			else ret.x = xzbounds.x;
+		}
+		if (zybounds !is null) {
+			ret.y = (xybounds !is null) ? ((ret.y + zybounds.y) / 2) : zybounds.y;
+			ret.z = (xzbounds is null) ? zybounds.y : ((ret.z + zybounds.y) / 2);
+		}
+		return ret;
+	}
+	form@ get_bounds() {
+		vector s = vector(0, 0, 0);
+		if (xybounds !is null) { s.x = xybounds.width; s.y = xybounds.height; }
+		if (xzbounds !is null) { s.z = xzbounds.height; s.x = math_max(s.x, xzbounds.width); }
+		if (zybounds !is null) { s.y = math_max(zybounds.height, s.y); s.z = math_max(s.z, zybounds.width); }
+		return box(get_center(), s);
+	}
+	void move(double dx, double dy, double dz) {
+		if (xybounds !is null) xybounds.set_translation(dx, dy);
+		if (xzbounds !is null) xzbounds.set_translation(dx, dz);
+		if (zybounds !is null) zybounds.set_translation(dz, dy);
+	}
+	form@ translate(double dx, double dy, double dz) {
+		mesh@ ret = mesh(name, cast<rect>(xybounds is null ? null : xybounds.translate(dx, dy)), cast<rect>(xzbounds is null ? null : xzbounds.translate(dx, dz)), cast<rect>(zybounds is null ? null : zybounds.translate(dz, dy)));
+		ret.theta = theta; ret.phi = phi;
+		return ret;
+	}
+	form@ rotate(double theta2, double phi2 = 0) {
+		mesh@ ret = mesh(name, xybounds, xzbounds, zybounds);
+		ret.theta = theta + theta2;
+		ret.phi = phi + phi2;
+		return ret;
+	}
+	form@ rotate(form@ o, double theta2, double phi2) {
+		rect@ xy = xybounds;
+		rect@ xz = xzbounds;
+		rect@ zy = zybounds;
+		box@ ob = cast<box>(o);
+		vector oc = ob is null ? vector(0, 0, 0) : ob.center;
+		if (xy !is null) xy = cast<rect>(xy.rotate(theta2, oc.x, oc.y));
+		if (xz !is null) xz = cast<rect>(xz.rotate(theta2, oc.x, oc.z));
+		if (zy !is null) zy = cast<rect>(zy.rotate(phi2, oc.z, oc.y));
+		mesh@ ret = mesh(name, xy, xz, zy);
+		ret.theta = theta; ret.phi = phi;
+		return ret;
+	}
+	form@ rotate(form@ p, vector angle) {
+		box@ pb = cast<box>(p);
+		vector pc = pb is null ? vector(0, 0, 0) : pb.center;
+		double t2 = acos(angle.x);
+		double t3 = asin(angle.z);
+		double ph = asin(angle.y);
+		if (t2 != t3) {
+			if (angle.x < 0 and angle.z < 0) t2 = math_min(t2, t3);
+			else if (angle.x < 0) t2 = math_max(t2, t3);
+			else if (angle.x >= 0 and angle.z < 0) t2 = math_max(t2, t3);
+		}
+		return rotate(p, t2, ph);
+	}
+	form@ scale(double sx, double sy, double sz) {
+		mesh@ ret = mesh(name, cast<rect>(xybounds is null ? null : xybounds.scale(sx, sy)), cast<rect>(xzbounds is null ? null : xzbounds.scale(sx, sz)), cast<rect>(zybounds is null ? null : zybounds.scale(sz, sy)));
+		ret.theta = theta; ret.phi = phi;
+		return ret;
+	}
+	void set_scale(double sx, double sy, double sz) {
+		if (xybounds !is null) xybounds.set_scale(sx, sy);
+		if (xzbounds !is null) xzbounds.set_scale(sx, sz);
+		if (zybounds !is null) zybounds.set_scale(sz, sy);
+	}
+	form@ get_envelope() {
+		box@ b = cast<box>(get_bounds());
+		return sphere(b.center, b.size.length() / 2.0);
+	}
+	string str() { return "mesh '" + name + "'"; }
+}
+
+// Constructors matching object.py's new_* helpers.
+form@ new_box(double x, double y, double z, double w, double h, double d) { return box(x, y, z, w, h, d); }
+form@ new_box(vector c, vector s) { return box(c, s); }
+form@ new_sphere(vector c, double r) { return sphere(c, r); }
+form@ new_sphere(double x, double y, double z, double r) { return sphere(x, y, z, r); }
+form@ new_cylinder(vector c, vector a, double r, bool capped = false) {
+	cylinder@ ret = cylinder(c, a, r);
+	ret.capsule = capped;
+	return ret;
+}
+form@ new_mesh(rect@ xy = null, rect@ xz = null, rect@ zy = null, string n = "") { return mesh(n, xy, xz, zy); }
+
+// Point at which the line (p, q) crosses the plane through pa, pb, pc.
+// MAX_VALUE means the line lies in the plane, MIN_VALUE means it is parallel to it.
+vector linePlaneIntersection(vector p, vector q, vector pa, vector pb, vector pc) {
+	vector a = cross(pb - pa, pc - pa);
+	double d = (a.x * pa.x) + (a.y * pa.y) + (a.z * pa.z);
+	double left = (a.x * (q.x - p.x)) + (a.y * (q.y - p.y)) + (a.z * (q.z - p.z));
+	double right = d - ((a.x * p.x) + (a.y * p.y) + (a.z * p.z));
+	if (left == 0) {
+		if (right == 0) return vector(MAX_VALUE, MAX_VALUE, MAX_VALUE);
+		return vector(MIN_VALUE, MIN_VALUE, MIN_VALUE);
+	}
+	double t = right / left;
+	return vector(p.x + (t * (q.x - p.x)), p.y + (t * (q.y - p.y)), p.z + (t * (q.z - p.z)));
+}
+
+bool box_cylinder_intersection(box@ b, cylinder@ c) {
+	if (b is null or c is null) return false;
+	return c.intersects(b);
+}
+}

@@ -1,0 +1,21 @@
+// quickdict.nvgt - CAEpy global settings dictionary, ported to NVGT.
+// Original: quickdict.py (CAEpy archive) was a module-level dict with typed getters.
+namespace caepy {
+dictionary a;
+
+string gets(string key) { return a.exists(key) ? string(a[key]) : ""; }
+int getn(string key) { return a.exists(key) ? int(a[key]) : -1; }
+int geti(string key) { return a.exists(key) ? int(a[key]) : -1; }
+double getf(string key) { return a.exists(key) ? double(a[key]) : -1.0; }
+double getd(string key) { return a.exists(key) ? double(a[key]) : -1.0; }
+
+vector getV(string s) { return vector(getd(s + ".x"), getd(s + ".y"), getd(s + ".z")); }
+
+void aset(string key, int value) { a[key] = value; }
+void aset(string key, double value) { a[key] = value; }
+void aset(string key, string value) { a[key] = value; }
+bool aexists(string key) { return a.exists(key); }
+
+void setV(string s, vector v) { aset(s + ".x", v.x); aset(s + ".y", v.y); aset(s + ".z", v.z); }
+void setV(string s, double x, double y, double z) { aset(s + ".x", x); aset(s + ".y", y); aset(s + ".z", z); }
+}

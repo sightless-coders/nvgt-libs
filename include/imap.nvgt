@@ -1,0 +1,75 @@
+// imap.nvgt - CAEpy maths helpers, ported to NVGT.
+// Original: imap.py (CAEpy archive) was still BGT syntax and cached sin/cos/tan in
+// 360-entry lookup tables for speed. NVGT's trig is native and fast, so the tables
+// are dropped and the functions below call the engine directly.
+#include "vector.nvgt"
+namespace caepy {
+double getSign(double x) { if (x < 0) return -1; if (x == 0) return 0; return 1; }
+
+double math_max(double a, double b) { return a > b ? a : b; }
+double math_min(double a, double b) { return a < b ? a : b; }
+double math_abs(double a) { return a < 0 ? -a : a; }
+
+int vectorhash(vector v, uint depth = 10) {
+	if (depth > 10) depth = 10;
+	int maxv = 1 << depth;
+	int x = int(v.x), y = int(v.y), z = int(v.z);
+	while (x > maxv) x /= 2;
+	while (y > maxv) y /= 2;
+	while (z > maxv) z /= 2;
+	return x | (y << 10) | (z << 20);
+}
+
+vector rotate(vector p, vector o, double theta) {
+	vector r;
+	r.x = (cos(theta) * (p.x - o.x)) - (sin(theta) * (p.y - o.y)) + o.x;
+	r.y = (sin(theta) * (p.x - o.x)) + (cos(theta) * (p.y - o.y)) + o.y;
+	r.z = p.z;
+	return r;
+}
+
+vector get_vector(double x, double y, double z = 0) { return vector(x, y, z); }
+
+vector cross(vector a, vector b) {
+	return vector((a.y * b.z) - (a.z * b.y), (a.z * b.x) - (a.x * b.z), (a.x * b.y) - (a.y * b.x));
+}
+
+double dot(vector a, vector b) { return (a.x * b.x) + (a.y * b.y) + (a.z * b.z); }
+
+double arc_tangent(double x, double y) {
+	if (x == 0) return (PI / 2) * getSign(y);
+	double ret = atan(y / x);
+	if (y < 0) return -ret;
+	return ret;
+}
+
+// a and b are (sin, cos) pairs, as the original BGT code used them.
+vector sum_angles(vector a, vector b) { return get_vector(a.x * b.x - a.y * b.y, a.y * b.x + a.x * b.y); }
+vector dif_angles(vector a, vector b) { return get_vector(a.x * b.x + a.y * b.y, a.y * b.x - a.x * b.y); }
+vector sum_angles(double ax, double ay, double bx, double by) { return get_vector(ax * bx - ay * by, ay * bx + ax * by); }
+vector dif_angles(double ax, double ay, double bx, double by) { return get_vector(ax * bx + ay * by, ay * bx - ax * by); }
+
+// Unit vector for an angle.
+vector uvec(double theta) { return vector(cos(theta), sin(theta), 0); }
+// The original's 3D version is deliberately lopsided: x=cos(theta), y=sin(phi), z=sin(theta).
+vector uvec(double theta, double phi) { return vector(cos(theta), sin(phi), sin(theta)); }
+
+vector rotate(vector p, vector o, vector theta) {
+	vector r;
+	r.x = (theta.x * (p.x - o.x)) - (theta.y * (p.y - o.y)) + o.x;
+	r.y = (theta.y * (p.x - o.x)) + (theta.x * (p.y - o.y)) + o.y;
+	r.z = p.z;
+	return r;
+}
+
+vector rotate3d(vector p, vector o, vector theta) {
+	vector r;
+	r.x = (theta.x * (p.x - o.x)) - (theta.z * (p.z - o.z)) + o.x;
+	r.z = (theta.z * (p.x - o.x)) + (theta.x * (p.z - o.z)) + o.z;
+	if (r.y != 0) r.y = (theta.y * (sqrt(p.x * p.x + p.z * p.z) - sqrt(o.x * o.x + o.z * o.z))) + ((1.0 - sqrt(theta.y * theta.y)) * (p.y - o.y)) + o.y;
+	else r.y = p.y;
+	return r;
+}
+
+vector rotate3d(vector p, vector theta) { return rotate3d(p, vector(0, 0, 0), theta); }
+}

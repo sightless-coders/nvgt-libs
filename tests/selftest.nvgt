@@ -1,0 +1,160 @@
+// selftest.nvgt - headless checks for the ported CAEpy modules.
+// Run with: nvgt tests/selftest.nvgt
+// It prints one line per check and exits with the number of failures.
+#include "../include/group3d.nvgt"
+#include "../include/JMenu.nvgt"
+#include "../include/keyconfig.nvgt"
+#include "../include/KeyC.nvgt"
+#include "../include/stdlib.nvgt"
+#include "../include/fsound_positioning.nvgt"
+
+using namespace caepy;
+
+int failures = 0;
+
+void check(string name, bool ok) {
+	if (ok) print("PASS " + name);
+	else { print("FAIL " + name); failures++; }
+}
+
+void check_near(string name, double got, double want, double tolerance) {
+	bool ok = abs(got - want) <= tolerance;
+	if (ok) print("PASS " + name);
+	else { print("FAIL " + name + " got " + got + " want " + want); failures++; }
+}
+
+void main() {
+	// vector
+	check_near("vector length", vlen(vector(3, 4, 0)), 5.0, 0.0001);
+	check_near("vector normalize", vlen(vnorm(vector(0, 0, 7))), 1.0, 0.0001);
+	vector parsed = fromstring("(1.5, -2, 3)");
+	check("vector fromstring", abs(parsed.x - 1.5) < 0.0001 and abs(parsed.y + 2) < 0.0001 and abs(parsed.z - 3) < 0.0001);
+
+	// linedist
+	check_near("point to line distance", line_point_distance(vector(0, 0, 0), vector(10, 0, 0), vector(5, 5, 0)), 5.0, 0.0001);
+	check_near("point to segment distance", seg_point_distance(vector(0, 0, 0), vector(10, 0, 0), vector(15, 0, 0)), 5.0, 0.0001);
+
+	// j2d
+	rect r1(0, 0, 10, 4);
+	rect r2(4, 1, 2, 2);
+	rect r3(50, 50, 2, 2);
+	circle c1(6, 0, 3);
+	circle c2(100, 0, 3);
+	check("rect intersects rect", r1.intersects(r2));
+	check("rect misses rect", !r1.intersects(r3));
+	check("rect intersects circle", r1.intersects(c1));
+	check("rect misses circle", !r1.intersects(c2));
+	check("circle contains point", c1.contains(6.5, 0.5));
+	check("circle excludes point", !c1.contains(20, 0));
+	convex@ poly = convex();
+	poly.addPoint(0, 0); poly.addPoint(4, 0); poly.addPoint(4, 4);
+	check("convex contains", poly.contains(vector(3, 1, 0)));
+	check("convex excludes", !poly.contains(vector(1, 3, 0)));
+	check_near("rect rotation swaps width", abs(cast<rect>(r1.rotate(PI / 2, 0, 0)).width - 4.0), 0.0, 0.0001);
+	check("shape type tags", r1.get_type() == SHAPE_RECT and c1.get_type() == SHAPE_ROUND and poly.get_type() == SHAPE_POLY);
+
+	// j3d
+	box b1(vector(0, 0, 0), vector(10, 10, 10));
+	box b2(vector(100, 0, 0), vector(10, 10, 10));
+	sphere s1(vector(4, 0, 0), 2);
+	sphere s2(vector(100, 0, 0), 2);
+	cylinder cy1(vector(0, -10, 0), vector(0, 20, 0), 1);
+	mesh m1("room", cast<rect>(new_rect(0, 0, 20, 20)), null, null);
+	check("box intersects sphere", b1.intersects(s1));
+	check("box misses sphere", !b1.intersects(s2));
+	check("box contains point", b1.contains(1, 1, 1));
+	check("box excludes point", !b1.contains(20, 0, 0));
+	check("box intersects cylinder", b1.intersects(cy1));
+	check("mesh intersects sphere", m1.intersects(s1));
+	check("sphere contains point", s1.contains(4.5, 0, 0));
+	check_near("box envelope radius", cast<sphere>(b1.get_envelope()).radius, 8.660254, 0.01);
+
+	// phys
+	check("collide box sphere", collide(b1, s1));
+	check("collide misses", !collide(b1, s2));
+	check("contains sphere in box", contains(b1, sphere(vector(0, 0, 0), 1)));
+	check("contains rejects big sphere", !contains(b1, sphere(vector(0, 0, 0), 20)));
+
+	// group3d
+	group3d@ g = new_group3d(0, 0, 0);
+	g.add(new_box(2, 0, 0, 2, 2, 2));
+	g.add(new_sphere(-2, 0, 0, 1));
+	g.refresh();
+	box@ gb = cast<box>(g.get_bounds());
+	check("group bounds width", abs(gb.size.x - 6.0) < 0.001);
+	check("group intersects", g.intersects(sphere(2, 0, 0, 1)));
+	check("group misses", !g.intersects(sphere(50, 0, 0, 1)));
+	group3d@ g2 = cast<group3d>(g.translate(10, 0, 0));
+	check_near("group translate", get_center3d(g2).x, 10.0, 0.001);
+	check("group contains child point", g.contains(2, 0, 0));
+
+	// FSM
+	FSM fsm;
+	fsm.counter = 0.5;
+	fsm.step(0.25);
+	check("fsm counts down", abs(fsm.counter - 0.25) < 0.0001);
+	fsm.step(0.5);
+	check("fsm reaches zero", fsm.counter == 0.0 and fsm.getState() == 0);
+	fsm.setState(3);
+	check("fsm state", fsm.getState() == 3);
+
+	// object + default_movement
+	object@ o = new_object("crate", sphere(vector(0, 0, 0), 1));
+	o.setd("hp", 5);
+	check("object dictionary", abs(o.getd("hp") - 5.0) < 0.0001 and o.geti("missing") == -1);
+	o.v = vector(1, 0, 0);
+	default_movement(o, o.v, vector(0, 0, 0), 1.0, o.data);
+	check("object moves", get_center3d(o.bounds).x > 0.5);
+
+	// JMenu
+	Menu@ menu = newMenu("Test");
+	menu.add("Start");
+	MenuItem@ vol = menu.add("Volume", MENU_VALUE_SELECT);
+	vol.max = 3; vol.value = 1; vol.loop = false;
+	check("menu item label", menu.getCurrent().toString() == "Start");
+	menu.selectNext();
+	check("menu selection moves", menu.selected == 1);
+	menu.changeBy(1);
+	check("menu value changes", vol.value == 2);
+	menu.changeBy(5);
+	check("menu clamps without loop", vol.value == 3);
+	menu.selected = 0;
+	check("menu follow returns value", menu.follow() == 0);
+
+	// keyconfig
+	keyconfig@ kc = keyconfig(2);
+	kc.names[0] = "up"; kc.keys[0] = key_code_from_name("UP");
+	kc.names[1] = "down"; kc.keys[1] = key_code_from_name("DOWN");
+	check("key name lookup", key_code_from_name("SPACE") == int(KEY_SPACE));
+	check("key name reverse", key_name_from_code(int(KEY_SPACE)) == "SPACE");
+	string saved = kc.to_string("header");
+	keyconfig@ kc2 = keyconfig(saved);
+	check("keyconfig round trip", kc2.keys.length() == 2 and kc2.names[1] == "down" and kc2.keys[0] == int(KEY_UP));
+	check("keyconfig press/release", kc2.press(kc2.keys[0]) == 0 and kc2.key_down(0) and kc2.release(kc2.keys[0]) == 0 and !kc2.key_down(0));
+
+	// KeyC
+	KeyC@ pad = Arrows();
+	check("keypad press", pad.press(KEY_UP) == KC_U and pad.isKeyDown(KC_U));
+	check("keypad release", pad.release(KEY_UP) == KC_U and !pad.isKeyDown(KC_U));
+	KeyC@ pad2 = KeyC_load(pad.toString());
+	check("keypad round trip", pad2 !is null and pad2.u == pad.u);
+
+	// settings and helpers
+	aset("BGMVolume", -10.0);
+	check("quickdict double", abs(getf("BGMVolume") + 10.0) < 0.0001);
+	setV("cam", vector(1, 2, 3));
+	check("quickdict vector", abs(getV("cam").z - 3.0) < 0.0001);
+	check("string helpers", string_left("abcdef", 3) == "abc" and string_right("abcdef", 2) == "ef" and string_contains("abcdef", "cd") == 2);
+	check_near("string to number", string_to_number("42.5"), 42.5, 0.0001);
+	check("xor", xor_bool(true, false) and !xor_bool(true, true));
+	check("between", between(5, 1, 10) and !between(11, 1, 10));
+
+	// positioning maths
+	vector vols = convert(0, 0);
+	check("convert centre", abs(vols.x - 1.0) < 0.0001 and abs(vols.y - 1.0) < 0.0001);
+	vols = convert(-100, 0);
+	check("convert hard left", abs(vols.x - 1.0) < 0.0001 and abs(vols.y) < 0.0001);
+
+	print(failures == 0 ? "ALL CHECKS PASSED" : (failures + " CHECK(S) FAILED"));
+	exit(failures);
+}

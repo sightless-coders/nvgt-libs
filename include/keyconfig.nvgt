@@ -1,0 +1,148 @@
+// keyconfig.nvgt - CAEpy key bindings, ported to NVGT.
+// Original: keyconfig.py (CAEpy archive) held key names and pygame key codes and
+// saved them to a plain text file. Same file format here, with NVGT key constants.
+namespace caepy {
+dictionary keynames;
+
+const int KC_MOUSE1 = -2;
+const int KC_MOUSE2 = -3;
+const int KC_MOUSE3 = -4;
+const int KC_MOUSE4 = -5;
+const int KC_MOUSE5 = -6;
+const int KC_MOUSE6 = -7;
+const int KC_MOUSE7 = -8;
+const int KC_MOUSE8 = -9;
+const int KC_MOUSE9 = -10;
+
+void init_keynames() {
+	if (keynames.exists("A")) return;
+	array<uint> codes = {KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_SPACE, KEY_LCTRL, KEY_RCTRL, KEY_LALT, KEY_RALT, KEY_LSHIFT, KEY_RSHIFT, KEY_COMMA, KEY_PERIOD, KEY_SLASH, KEY_BACK, KEY_BACKSLASH, KEY_RETURN,
+		KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H, KEY_I, KEY_J, KEY_K, KEY_L, KEY_M, KEY_N, KEY_O, KEY_P, KEY_Q, KEY_R, KEY_S, KEY_T, KEY_U, KEY_V, KEY_W, KEY_X, KEY_Y, KEY_Z,
+		KEY_1, KEY_0, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8, KEY_9, KEY_MINUS, KEY_EQUALS,
+		KEY_NUMPAD_0, KEY_NUMPAD_1, KEY_NUMPAD_2, KEY_NUMPAD_3, KEY_NUMPAD_4, KEY_NUMPAD_5, KEY_NUMPAD_6, KEY_NUMPAD_7, KEY_NUMPAD_8, KEY_NUMPAD_9,
+		KEY_HOME, KEY_PAGEUP, KEY_PAGEDOWN, KEY_END, KEY_DELETE, KEY_LEFTBRACKET, KEY_RIGHTBRACKET, KEY_TAB, KEY_NUMPAD_MULTIPLY, KEY_NUMPAD_DIVIDE, KEY_ESCAPE, KEY_SEMICOLON,
+		KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10, KEY_F11, KEY_F12};
+	array<string> descs = {"left", "right", "up", "down", "space", "lctrl", "rcrtl", "lalt", "ralt", "lshift", "rshift", ",", ".", "/", "back", "\\", "enter",
+		"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+		"1", "0", "2", "3", "4", "5", "6", "7", "8", "9", "-", "=",
+		"#0", "#1", "#2", "#3", "#4", "#5", "#6", "#7", "#8", "#9",
+		"home", "pgup", "pgdn", "end", "del", "[", "]", "tab", "*", "#/", "esc", ";",
+		"f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"};
+	for (uint i = 0; i < codes.length() and i < descs.length(); i++) keynames.set(descs[i].upper(), int(codes[i]));
+	// Mouse buttons keep their negative pseudo-codes so old config files still load.
+	keynames.set("MOUSE1", KC_MOUSE1); keynames.set("MOUSE2", KC_MOUSE2); keynames.set("MOUSE3", KC_MOUSE3);
+	keynames.set("MOUSE4", KC_MOUSE4); keynames.set("MOUSE5", KC_MOUSE5); keynames.set("MOUSE6", KC_MOUSE6);
+	keynames.set("MOUSE7", KC_MOUSE7); keynames.set("MOUSE8", KC_MOUSE8); keynames.set("MOUSE9", KC_MOUSE9);
+}
+
+int key_code_from_name(string n) {
+	init_keynames();
+	n = n.upper().trim_whitespace();
+	if (keynames.exists(n)) return int(keynames[n]);
+	return -1;
+}
+
+string key_name_from_code(int k) {
+	init_keynames();
+	array<string>@ keys = keynames.get_keys();
+	for (uint i = 0; i < keys.length(); i++) {
+		if (int(keynames[keys[i]]) == k) return keys[i];
+	}
+	return "";
+}
+
+class keyconfig {
+	array<int> keys;
+	array<bool> flags;
+	array<string> names;
+
+	keyconfig() {}
+	keyconfig(int size) {
+		init_keynames();
+		keys.resize(size); flags.resize(size); names.resize(size);
+		for (int i = 0; i < size; i++) { keys[i] = 0; flags[i] = false; names[i] = ""; }
+	}
+	keyconfig(string txt) { load(txt); }
+
+	int getKey(int k) { return keys.find(k); }
+	int getKey(string name) {
+		for (uint i = 0; i < names.length(); i++) if (names[i] == name) return i;
+		return -1;
+	}
+	int press(int k) {
+		int index = getKey(k);
+		if (index >= 0) {
+			if (flags[index]) return -1;
+			flags[index] = true;
+			return index;
+		}
+		return index;
+	}
+	int release(int k) {
+		int index = getKey(k);
+		if (index < 0) return index;
+		if (flags[index]) { flags[index] = false; return index; }
+		return -1;
+	}
+	bool key_down(int index) { return (index >= 0 and index < int(flags.length()) and flags[index]); }
+	bool key_up(int index) { return !key_down(index); }
+
+	bool load(string txt) {
+		// Blank lines are dropped first: the original split on "\n" after turning
+		// "\r" into "\n", which left an empty line after every entry and made it
+		// read the wrong lines. Entries are read from the first line after the count.
+		array<string> raw = txt.replace("\r\n", "\n").replace("\r", "\n").split("\n", true, true);
+		array<string> lines;
+		for (uint i = 0; i < raw.length(); i++) if (!raw[i].trim_whitespace().is_empty()) lines.insert_last(raw[i]);
+		int index = 0;
+		while (index < int(lines.length()) and !is_numeric(lines[index])) index++;
+		if (index >= int(lines.length())) return false;
+		int l = parse_int(lines[index]);
+		keys.resize(l); flags.resize(l); names.resize(l);
+		for (int i = 1; i <= l; i++) {
+			if (index + i >= int(lines.length())) return false;
+			array<string> parts = lines[index + i].split(":", true, true);
+			if (parts.length() < 2) continue;
+			names[i - 1] = parts[0];
+			keys[i - 1] = key_code_from_name(parts[1]);
+			flags[i - 1] = false;
+		}
+		return true;
+	}
+
+	string to_string(string header = "") {
+		string ret = header + "\r\n" + keys.length() + "\r\n";
+		for (uint i = 0; i < keys.length(); i++) {
+			if (i > 0) ret += "\r\n";
+			ret += names[i] + ":" + key_name_from_code(keys[i]);
+		}
+		return ret;
+	}
+
+	bool save(string filename, string header = "") {
+		file f;
+		if (!f.open(filename, "w")) return false;
+		f.write(to_string(header));
+		f.close();
+		return true;
+	}
+}
+
+bool is_numeric(string s) {
+	s = s.trim_whitespace();
+	if (s.is_empty()) return false;
+	for (uint i = 0; i < s.length(); i++) {
+		if (s.substr(i, 1) < "0" or s.substr(i, 1) > "9") return false;
+	}
+	return true;
+}
+
+keyconfig@ load_keyconfig(string filename) {
+	if (!file_exists(filename)) return null;
+	file f;
+	if (!f.open(filename, "r")) return null;
+	string txt = f.read();
+	f.close();
+	return keyconfig(txt);
+}
+}

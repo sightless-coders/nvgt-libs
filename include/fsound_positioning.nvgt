@@ -1,0 +1,129 @@
+// fsound_positioning.nvgt - CAEpy pan/pitch positioning maths, ported to NVGT.
+// Original: fsound_positioning.py (CAEpy archive). The original tried to hand
+// positions to FMOD's 3D channel first and fell back to pan/pitch maths when that
+// raised; NVGT's sound_pool does real 3D positioning, so only the pan/pitch maths
+// is kept here. Use it for BGT-style 1D/2D/3D placement on an fsound.
+#include "fsound.nvgt"
+
+namespace caepy {
+// Converts BGT-style pan and volume to a (left, right) volume pair, as the
+// original did for pygame's two-channel mixer.
+vector convert(double pan = 0.0, double volume = 0.0) {
+	double v = ((volume + 50.0) / 50.0);
+	if (v < 0.0) v = 0.0;
+	else if (v > 1.0) v = 1.0;
+	pan /= 100.0;
+	if (pan < -1.0) pan = -1.0;
+	else if (pan > 1.0) pan = 1.0;
+	double vl = pan <= 0.0 ? v : v * (1.0 - pan);
+	double vr = pan >= 0.0 ? v : v * (1.0 + pan);
+	return vector(vl, vr, 0);
+}
+
+void position_sound_1d(fsound@ handle, double listener_x, double source_x, double pan_step, double volume_step) {
+	position_sound_custom_1d(handle, listener_x, source_x, pan_step, volume_step, 0.0, 0.0, 100.0);
+}
+
+void position_sound_custom_1d(fsound@ handle, double listener_x, double source_x, double pan_step, double volume_step, double start_pan, double start_volume, double start_pitch) {
+	if (handle is null) return;
+	double delta = 0;
+	double final_pan = start_pan;
+	double final_volume = start_volume;
+	if (source_x < listener_x) {
+		delta = listener_x - source_x;
+		final_pan -= (delta * pan_step);
+		final_volume -= (delta * volume_step);
+	}
+	if (source_x > listener_x) {
+		delta = source_x - listener_x;
+		final_pan += (delta * pan_step);
+		final_volume -= (delta * volume_step);
+	}
+	if (final_pan < -100) final_pan = -100;
+	if (final_pan > 100) final_pan = 100;
+	if (final_volume < -100) final_volume = -100;
+	if (handle.get_pan() != final_pan) handle.set_pan(final_pan);
+	if (handle.get_volume() != final_volume) handle.set_volume(final_volume);
+	if (handle.get_pitch() != start_pitch) handle.set_pitch(start_pitch);
+}
+
+void position_sound_2d(fsound@ handle, double listener_x, double listener_y, double source_x, double source_y, double pan_step, double volume_step, double behind_pitch_decrease) {
+	position_sound_custom_2d(handle, listener_x, listener_y, source_x, source_y, pan_step, volume_step, behind_pitch_decrease, 0.0, 0.0, 100.0);
+}
+
+void position_sound_custom_2d(fsound@ handle, double listener_x, double listener_y, double source_x, double source_y, double pan_step, double volume_step, double behind_pitch_decrease, double start_pan, double start_volume, double start_pitch) {
+	if (handle is null) return;
+	double final_pan = start_pan;
+	double final_volume = start_volume;
+	double final_pitch = start_pitch;
+	if (source_x < listener_x) {
+		double delta_x = listener_x - source_x;
+		final_pan -= (delta_x * pan_step);
+		final_volume -= (delta_x * volume_step);
+	}
+	if (source_x > listener_x) {
+		double delta_x = source_x - listener_x;
+		final_pan += (delta_x * pan_step);
+		final_volume -= (delta_x * volume_step);
+	}
+	if (source_y < listener_y) {
+		final_pitch -= abs(behind_pitch_decrease);
+		double delta_y = listener_y - source_y;
+		final_volume -= (delta_y * volume_step);
+	}
+	if (source_y > listener_y) {
+		double delta_y = source_y - listener_y;
+		final_volume -= (delta_y * volume_step);
+	}
+	if (final_pan < -100) final_pan = -100;
+	if (final_pan > 100) final_pan = 100;
+	if (final_volume < -100) final_volume = -100;
+	if (handle.get_pan() != final_pan) handle.set_pan(final_pan);
+	if (handle.get_volume() != final_volume) handle.set_volume(final_volume);
+	if (handle.get_pitch() != final_pitch) handle.set_pitch(final_pitch);
+}
+
+void position_sound_3d(fsound@ handle, double listener_x, double listener_y, double listener_z, double source_x, double source_y, double source_z, double theta, double pan_step, double volume_step, double behind_pitch_decrease) {
+	position_sound_custom_3d(handle, listener_x, listener_y, listener_z, source_x, source_y, source_z, theta, pan_step, volume_step, behind_pitch_decrease, 0.0, 0.0, 100.0);
+}
+
+void position_sound_custom_3d(fsound@ handle, double listener_x, double listener_y, double listener_z, double source_x, double source_y, double source_z, double theta, double pan_step, double volume_step, double behind_pitch_decrease, double start_pan, double start_volume, double start_pitch) {
+	if (handle is null) return;
+	double final_pan = start_pan;
+	double final_volume = start_volume;
+	double final_pitch = start_pitch;
+	if (theta != 0) {
+		double rx = (cos(theta) * (source_x - listener_x)) - (sin(theta) * (source_y - listener_y)) + listener_x;
+		double ry = (sin(theta) * (source_x - listener_x)) + (cos(theta) * (source_y - listener_y)) + listener_y;
+		source_x = rx;
+		source_y = ry;
+	}
+	if (source_x < listener_x) {
+		double delta_x = listener_x - source_x;
+		final_pan -= (delta_x * pan_step);
+		final_volume -= (delta_x * volume_step);
+	}
+	if (source_x > listener_x) {
+		double delta_x = source_x - listener_x;
+		final_pan += (delta_x * pan_step);
+		final_volume -= (delta_x * volume_step);
+	}
+	if (source_y < listener_y) {
+		final_pitch -= abs(behind_pitch_decrease);
+		double delta_y = listener_y - source_y;
+		final_volume -= (delta_y * volume_step);
+	}
+	if (source_y > listener_y) {
+		double delta_y = source_y - listener_y;
+		final_volume -= (delta_y * volume_step);
+	}
+	final_volume -= abs(source_z - listener_z) * volume_step;
+	if (source_z < listener_z) final_pitch -= abs(behind_pitch_decrease);
+	if (final_pan < -100) final_pan = -100;
+	if (final_pan > 100) final_pan = 100;
+	if (final_volume < -100) final_volume = -100;
+	if (handle.get_pan() != final_pan) handle.set_pan(final_pan);
+	if (handle.get_volume() != final_volume) handle.set_volume(final_volume);
+	if (handle.get_pitch() != final_pitch) handle.set_pitch(final_pitch);
+}
+}
