@@ -1,0 +1,64 @@
+name: Build
+
+# Every push to main runs the library selftest and builds the example for Windows, so a
+# change to a module is checked against the checks that already exist and a Windows build
+# of the example exists without anyone's machine doing it.
+#
+# dev NVGT, not latest: "latest" is served from nvgt.zip/linux and is 0.89.1_beta, which is
+# far behind the 0.90.0-dev these libraries are written against.
+#
+# The Windows build is cross-built on a Linux runner from the stub NVGT packs into the
+# product. The selftest is headless and proves the modules' own checks, not that a game
+# using them plays.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Selftest and Windows example
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install NVGT
+        id: nvgt
+        uses: harrymkt/setup-nvgt@v1.0.9
+        with:
+          dev: true
+          latest: false
+
+      - name: Run the library selftest
+        env:
+          NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
+        run: |
+          set -o pipefail
+          "$NVGT" -I include tests/selftest.nvgt 2>&1 | tee /tmp/selftest.log
+          { echo '## Selftest'; echo; echo '```'; tail -2 /tmp/selftest.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build the example for Windows
+        env:
+          NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
+        run: |
+          set -e
+          mkdir -p dist
+          cd examples/sound_maze
+          "$NVGT" -c -p windows -I ../../include sound_maze.nvgt
+          test -f sound_maze.zip || { echo 'no package produced'; exit 1; }
+          cp sound_maze.zip ../../dist/sound_maze.zip
+          ls -l ../../dist/sound_maze.zip
+
+      - name: Attach the Windows example
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nvgt-libs-windows
+          path: dist
+          if-no-files-found: warn
+          retention-days: 14

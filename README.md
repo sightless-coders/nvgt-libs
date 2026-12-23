@@ -12,6 +12,10 @@ can hear it rather than only read it.
 Nothing here needs Python, `fmod.dll` or `win32gui.pyd`. Drop `include/` next to your
 script, `#include` what you need, and add `using namespace caepy;`.
 
+## Building
+
+`.github/workflows/build.yml` runs `tests/selftest.nvgt` and builds `examples/sound_maze` for Windows on every push to `main`, and attaches the example as `nvgt-libs-windows`, kept 14 days. It uses the dev NVGT, which is 0.90.0_dev, because the action's `latest` is 0.89.1_beta and too old for these modules.
+
 ## Credit
 
 - The original CAEpy framework is **CK Marion's** work, ported here with his permission.
