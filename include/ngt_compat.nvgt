@@ -1,0 +1,146 @@
+// ngt_compat.nvgt - the NGT dialect, as bindings over NVGT's own primitives.
+//
+// NGT is BGT's sibling: the same script language, a different runtime, and a few names that
+// NVGT spells differently or does not have. Measured on a real finished NGT game (cargame by
+// ashleygrobler04, 224 lines across five files plus its own copies of sound_pool and
+// sound_positioning), unchanged under NVGT, it stopped on 41 errors in 14 kinds. This file
+// answers the ones an include can answer:
+//
+//   show_game_window, get_sound_storage, set_sound_storage   from bgt_compat.nvgt
+//   update_game_window, speak, delay                          bound below
+//   the SDLK_* key names                                      bound below
+//   ngt_set_position, ngt_load_from_memory                    bound below, for the two
+//                                                             method calls a rewrite sends here
+//
+// The rest cannot be answered from an include at all, and that is the important half of the
+// finding: a script cannot add a method to one of NVGT's own types. `mixin class sound { ... }`
+// is refused with "Name conflict. 'sound' is an extended data type", and the same goes for
+// timer. So these need a rewrite in the source, not a shim:
+//
+//   timer.elapsed_millis        -> timer.elapsed
+//   sound.load(name, true)      -> sound.load(name)
+//   handle.set_position(...)    -> ngt_set_position(handle, ...)
+//   handle.load_from_memory(x)  -> ngt_load_from_memory(handle, x)
+//   handle.set_fx(...)          -> nothing; NVGT has no BASS_FX equivalent
+//   handle.set_reverb_parameters(...), handle.set_delay_parameters(...) -> nothing
+//
+// The three effect calls are dropped rather than stubbed. A stub would compile and silently
+// lose the effect; a marker comment and a build that no longer mentions them is honest about
+// what was lost. This file does not provide them, so a script that keeps calling them still
+// fails to build, which is the right outcome until somebody decides what to do about effects.
+
+// speech.nvgt is where speak() lives: its second argument defaults, so NGT's one-argument call
+// works as it stands. Without this include the name does not exist at all, which is what the
+// sample said first ("No matching symbol 'speak'").
+#include "speech.nvgt"
+#include "bgt_compat.nvgt"
+
+namespace ngt_compat {
+
+// --- keys -----------------------------------------------------------------------------------
+//
+// NGT wrote its keys as SDLK_ names, which come from SDL; NVGT's are KEY_ names. Only the ones
+// a game actually used are here. Adding another is one line, and a missing one shows up as a
+// compile error rather than a silent default.
+
+const int SDLK_ESCAPE = KEY_ESCAPE;
+const int SDLK_RETURN = KEY_RETURN;
+const int SDLK_LEFT = KEY_LEFT;
+const int SDLK_RIGHT = KEY_RIGHT;
+const int SDLK_UP = KEY_UP;
+const int SDLK_DOWN = KEY_DOWN;
+const int SDLK_SPACE = KEY_SPACE;
+const int SDLK_TAB = KEY_TAB;
+const int SDLK_a = KEY_A;
+const int SDLK_b = KEY_B;
+const int SDLK_c = KEY_C;
+const int SDLK_d = KEY_D;
+const int SDLK_e = KEY_E;
+const int SDLK_f = KEY_F;
+const int SDLK_g = KEY_G;
+const int SDLK_h = KEY_H;
+const int SDLK_i = KEY_I;
+const int SDLK_j = KEY_J;
+const int SDLK_k = KEY_K;
+const int SDLK_l = KEY_L;
+const int SDLK_m = KEY_M;
+const int SDLK_n = KEY_N;
+const int SDLK_o = KEY_O;
+const int SDLK_p = KEY_P;
+const int SDLK_q = KEY_Q;
+const int SDLK_r = KEY_R;
+const int SDLK_s = KEY_S;
+const int SDLK_t = KEY_T;
+const int SDLK_u = KEY_U;
+const int SDLK_v = KEY_V;
+const int SDLK_w = KEY_W;
+const int SDLK_x = KEY_X;
+const int SDLK_y = KEY_Y;
+const int SDLK_z = KEY_Z;
+
+// --- speech and timing ----------------------------------------------------------------------
+
+// NGT's delay() was a sleep in milliseconds that kept the window alive. NVGT's wait() is the
+// same thing, and it pumps events while it waits, which is why nothing else has to.
+void delay(int milliseconds) {
+	wait(milliseconds);
+}
+
+// NGT's update_game_window() sat at the top of every game loop. NVGT pumps events in wait() and
+// in its input calls, so there is nothing left for it to do; games that call it keep working.
+void update_game_window() {
+}
+
+// --- sounds ---------------------------------------------------------------------------------
+
+// NGT's set_position took the listener, the source, a pitch falloff and the pan/volume steps and
+// worked out pan, volume and pitch itself. NVGT's sound has pan, volume and pitch in BGT's own
+// units, so the numbers come out the same shape; the curve is this file's, not NGT's, and it has
+// not been compared against a BGT build yet. Treat it as an approximation until somebody does.
+void ngt_set_position(sound@ handle, double listener_x, double listener_y, double listener_z,
+	double source_x, double source_y, double source_z, double theta,
+	double pan_step, double volume_step, double behind_pitch_decrease,
+	double start_pan = 0.0, double start_volume = 0.0, double start_pitch = 100.0) {
+	if (@handle == null) return;
+	handle.pan = ngt_pan_for(source_x - listener_x, pan_step, start_pan);
+	handle.volume = ngt_volume_for(listener_x, listener_y, listener_z, source_x, source_y, source_z, volume_step, start_volume);
+	handle.pitch = ngt_pitch_for(source_y - listener_y, behind_pitch_decrease, start_pitch);
+}
+
+// The three numbers, kept apart from the sound handle so they can be checked with no sound
+// device in the machine. BGT's scales: pan -100..100, volume -100..0, pitch with 100 normal.
+double ngt_pan_for(double dx, double pan_step, double start_pan) {
+	double pan = start_pan + dx * pan_step;
+	if (pan < -100.0) pan = -100.0;
+	if (pan > 100.0) pan = 100.0;
+	return pan;
+}
+
+double ngt_volume_for(double listener_x, double listener_y, double listener_z,
+	double source_x, double source_y, double source_z, double volume_step, double start_volume) {
+	double dx = source_x - listener_x;
+	double dy = source_y - listener_y;
+	double dz = source_z - listener_z;
+	double volume = start_volume - sqrt(dx * dx + dy * dy + dz * dz) * volume_step;
+	if (volume < -100.0) volume = -100.0;
+	if (volume > 0.0) volume = 0.0;
+	return volume;
+}
+
+double ngt_pitch_for(double dy, double behind_pitch_decrease, double start_pitch) {
+	double pitch = start_pitch;
+	if (dy < 0.0) pitch -= behind_pitch_decrease;
+	return pitch;
+}
+
+// NGT's load_from_memory loaded a sound whose bytes were already in memory, which in practice
+// meant a file inside the pack that had been set with set_sound_storage. NVGT's sound.load()
+// reads from the pack that is set, so this is the same call, not a stub.
+bool ngt_load_from_memory(sound@ handle, const string&in filename) {
+	if (@handle == null) return false;
+	return handle.load(filename);
+}
+
+} // namespace ngt_compat
+
+using namespace ngt_compat;

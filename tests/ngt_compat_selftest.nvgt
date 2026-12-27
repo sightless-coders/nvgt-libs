@@ -1,0 +1,67 @@
+// ngt_compat_selftest.nvgt - headless checks for the NGT dialect bindings.
+// Run with: nvgt -I include tests/ngt_compat_selftest.nvgt
+//
+// Everything here runs with no window and no sound device: the key names, the two calls that
+// have to keep existing, and the three numbers the positioning binding works out. The one thing
+// it cannot check is that a sound actually moves, which needs a device.
+#include "../include/ngt_compat.nvgt"
+
+using namespace ngt_compat;
+
+int failures = 0;
+
+void check(string name, bool ok) {
+	if (ok) print("PASS " + name);
+	else { print("FAIL " + name); failures++; }
+}
+
+void check_near(string name, double got, double want) {
+	bool ok = abs(got - want) < 0.001;
+	if (ok) print("PASS " + name);
+	else { print("FAIL " + name + " got " + got + " want " + want); failures++; }
+}
+
+void main() {
+	// The key names a game writes have to mean NVGT's own keys.
+	check("escape", SDLK_ESCAPE == KEY_ESCAPE);
+	check("return", SDLK_RETURN == KEY_RETURN);
+	check("left", SDLK_LEFT == KEY_LEFT);
+	check("right", SDLK_RIGHT == KEY_RIGHT);
+	check("up", SDLK_UP == KEY_UP);
+	check("down", SDLK_DOWN == KEY_DOWN);
+	check("space", SDLK_SPACE == KEY_SPACE);
+	check("a", SDLK_a == KEY_A);
+	check("s", SDLK_s == KEY_S);
+	check("z", SDLK_z == KEY_Z);
+
+	// The calls that only have to exist and not throw.
+	update_game_window();
+	delay(1);
+	check("delay and update_game_window do not throw", true);
+
+	// Pan: the step times the distance, clamped to BGT's range.
+	check_near("pan centre", ngt_pan_for(0.0, 10.0, 0.0), 0.0);
+	check_near("pan right", ngt_pan_for(3.0, 10.0, 0.0), 30.0);
+	check_near("pan left", ngt_pan_for(-3.0, 10.0, 0.0), -30.0);
+	check_near("pan clamps right", ngt_pan_for(50.0, 10.0, 0.0), 100.0);
+	check_near("pan clamps left", ngt_pan_for(-50.0, 10.0, 0.0), -100.0);
+	check_near("pan starts where it is told", ngt_pan_for(0.0, 10.0, 25.0), 25.0);
+
+	// Volume: starts at the given level and falls by the step for every unit of distance.
+	check_near("volume at the source", ngt_volume_for(0, 0, 0, 0, 0, 0, 2.0, 0.0), 0.0);
+	check_near("volume ten away", ngt_volume_for(0, 0, 0, 10, 0, 0, 2.0, 0.0), -20.0);
+	check_near("volume clamps at silence", ngt_volume_for(0, 0, 0, 500, 0, 0, 2.0, 0.0), -100.0);
+	check_near("volume never above full", ngt_volume_for(0, 0, 0, 0, 0, 0, 2.0, 50.0), 0.0);
+
+	// Pitch: normal unless the source is behind the listener.
+	check_near("pitch in front", ngt_pitch_for(5.0, 10.0, 100.0), 100.0);
+	check_near("pitch behind", ngt_pitch_for(-5.0, 10.0, 100.0), 90.0);
+
+	// A null handle is not a crash.
+	ngt_set_position(null, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1);
+	check("a null sound is ignored", !ngt_load_from_memory(null, "x.ogg"));
+
+	if (failures == 0) print("ALL CHECKS PASSED");
+	else print("" + failures + " CHECKS FAILED");
+	exit(failures);
+}

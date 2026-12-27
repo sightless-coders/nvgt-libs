@@ -50,6 +50,14 @@ jobs:
           "$NVGT" -I include tests/bgt2nvgt_shim_selftest.nvgt 2>&1 | tee /tmp/shim.log
           { echo '## Converted-game shim selftest'; echo; echo '```'; tail -2 /tmp/shim.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run the NGT dialect selftest
+        env:
+          NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
+        run: |
+          set -o pipefail
+          "$NVGT" -I include tests/ngt_compat_selftest.nvgt 2>&1 | tee /tmp/ngtcompat.log
+          { echo '## NGT dialect selftest'; echo; echo '```'; tail -2 /tmp/ngtcompat.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Run the BGT dialect selftest
         env:
           NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
