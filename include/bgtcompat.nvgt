@@ -57,11 +57,19 @@ string number_to_hex_string(double n) {
 }
 
 // BGT's strings kept their own whitespace rules; a converted file still calls this.
+//
+// Carriage return and line feed count as whitespace here, not only space and tab: a value read out
+// of a BGT ini came back with its line ending on it, and a trim that skipped only spaces and tabs
+// left the "\r" in place, so the section or key never matched what had just been written.
+bool is_space(const string&in c) {
+	return c == " " or c == "\t" or c == "\r" or c == "\n";
+}
+
 string trim(const string&in s) {
 	int first = 0;
 	int last = int(s.length()) - 1;
-	while (first <= last and (s.substr(first, 1) == " " or s.substr(first, 1) == "\t")) first++;
-	while (last >= first and (s.substr(last, 1) == " " or s.substr(last, 1) == "\t")) last--;
+	while (first <= last and is_space(s.substr(first, 1))) first++;
+	while (last >= first and is_space(s.substr(last, 1))) last--;
 	if (last < first) return "";
 	return s.substr(first, last - first + 1);
 }

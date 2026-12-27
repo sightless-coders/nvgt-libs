@@ -58,6 +58,8 @@ void main() {
 	check("tabs too", trim("\tabc\t") == "abc");
 	check("all whitespace is nothing", trim("   ") == "");
 	check("nothing is nothing", trim("") == "");
+	check("a line ending goes too", trim("\r\nabc\r\n") == "abc");
+	check("an ini value comes back clean", trim("  main \r\n") == "main");
 
 	print(failures == 0 ? "ALL CHECKS PASSED" : (failures + " CHECK(S) FAILED"));
 	exit(failures);
