@@ -1,0 +1,52 @@
+// bgt2nvgt_shim_selftest.nvgt - headless checks for the compatibility layer a converted BGT game
+// includes: bgt_compat.nvgt and the shim the converter generates.
+//
+// Run with: nvgt -I include tests/bgt2nvgt_shim_selftest.nvgt
+//
+// Nothing here opens a sound device or a window: the checks are the parts a converted game uses
+// before it ever makes a noise, which is exactly the part a silent runner can prove.
+#include "speech.nvgt"
+#include "../include/bgt_compat.nvgt"
+#include "../include/bgt2nvgt_shim.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok) {
+	if (ok) print("PASS " + name);
+	else { print("FAIL " + name); failures++; }
+}
+
+void main() {
+	// The array length names a decompiled file still calls, including the null case.
+	int[] numbers(4);
+	check("an array of four is four", get_length(numbers) == 4);
+	int[]@ nothing = null;
+	check("a null array is nothing, not a crash", get_length(nothing) == 0);
+	string[] words(2);
+	check("a string array counts", get_length(words) == 2);
+
+	// Number as text, the way BGT wrote it.
+	check("zero", number_to_hex_string(0) == "0");
+	check("sixteen", number_to_hex_string(16) == "10");
+	check("a thousand", number_to_hex_string(1000) == "3E8");
+
+	// The trim a saved file passes through.
+	// This one was broken until 27 December: the comparison inside it was against character codes
+	// and this engine hands back the character, so it returned every string untouched and every
+	// ini section a converted game read kept its spaces.
+	check("plain", bgt2nvgt_trim("abc") == "abc");
+	check("both ends", bgt2nvgt_trim("  abc  ") == "abc");
+	check("all whitespace is nothing", bgt2nvgt_trim("   ") == "");
+
+	// The speech switch exists and starts off, so a converted game says nothing it was not asked
+	// to print.
+	check("printing speech is off to begin with", bgt_print_speech == false);
+
+	// The BGT global speak() wrapper takes the text and does not throw when there is no reader:
+	// a silent runner is the case a game must survive.
+	bgt_speak("a line a converted game would speak", 0);
+	check("speaking on a machine with no reader does not throw", true);
+
+	print(failures == 0 ? "ALL CHECKS PASSED" : (failures + " CHECK(S) FAILED"));
+	exit(failures);
+}

@@ -46,14 +46,14 @@ int get_length(const bool[]@a) { return a is null ? 0 : int(a.length()); }
 string number_to_hex_string(double n) {
 	int whole = int(n);
 	if (whole < 0) whole = -whole;
-	if (whole == 0) return "0x0";
+	if (whole == 0) return "0";
 	string digits = "0123456789ABCDEF";
 	string hex = "";
 	while (whole > 0) {
 		hex = digits.substr(whole % 16, 1) + hex;
 		whole = whole / 16;
 	}
-	return "0x" + hex;
+	return hex;
 }
 
 // BGT's strings kept their own whitespace rules; a converted file still calls this.

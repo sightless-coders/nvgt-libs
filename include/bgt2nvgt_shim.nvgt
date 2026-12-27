@@ -1,0 +1,458 @@
+// bgt2nvgt_shim.nvgt - runtime helpers for games converted by bgt2nvgt.
+// Written by the bgt2nvgt converter. Free to use, modify and share.
+// The converted main file must also include bgt_compat.nvgt and speech.nvgt.
+
+// --- AutoIt-style sound helpers ---
+// The old helpers used BGT scales: pan -10000..10000, volume -10000..0,
+// frequency in Hz (44100 = normal). NVGT uses pan -100..100, volume in
+// decibels (0 = full) and pitch (100 = normal), so these convert the numbers.
+sound@s_load(const string&in filename) {
+	sound@s = sound();
+	s.load(filename);
+	return s;
+}
+void s_play(sound@s, int looped = 0) {
+	if (@s == null) return;
+	if (looped != 0) s.play_looped();
+	else s.play();
+}
+void s_play_wait(sound@s) {
+	if (@s != null) s.play_wait();
+}
+void s_stop(sound@s) {
+	if (@s != null) s.stop();
+}
+bool s_isplaying(sound@s) {
+	if (@s == null) return false;
+	return s.playing;
+}
+void s_setpan(sound@s, int pan) {
+	if (@s == null) return;
+	s.pan = pan / 100.0;
+}
+void s_setvolume(sound@s, int volume) {
+	if (@s == null) return;
+	s.volume = volume / 100.0;
+}
+void s_setfreq(sound@s, int frequency) {
+	if (@s == null) return;
+	s.pitch = frequency / 441.0;
+}
+
+// --- printing spoken text ---
+// Off unless the converted game turns it on: the converter's --print-speech
+// switch writes one marked statement at the top of main() in the file it
+// generates, and that statement sets this flag. With the switch off, nothing
+// is printed and the game behaves exactly as before.
+bool bgt_print_speech = false;
+
+// --- BGT's global speak() ---
+// In BGT the second argument is a set of SAPI flags, not "interrupt":
+// bit 0 (1) means do not wait for the speech to finish, bit 1 (2) means stop
+// whatever is speaking first. NVGT's speak() always returns immediately and
+// its second argument means interrupt, so this wrapper keeps the BGT meaning.
+// Note: the wait only covers NVGT's own speech; when speech.nvgt routes text to
+// a screen reader the call cannot tell when that has finished.
+bool bgt_speak(const string&in text, int flags = 0) {
+	// the newline matters: without it the text sits in a buffer and a game that is killed
+	// or blocked in a dialog never flushes it, so the check sees nothing at all
+	if (bgt_print_speech) print(text + "\n");
+	bool no_wait = (flags & 1) != 0;
+	bool purge = (flags & 2) != 0;
+	speak(text, purge);
+	if (!no_wait) {
+		while (tts.speaking) wait(5);
+	}
+	return true;
+}
+// the recovered source sometimes passes a bool where BGT wanted SAPI flags
+bool bgt_speak(const string&in text, bool interrupt) {
+	return bgt_speak(text, interrupt ? 1 : 0);
+}
+// BGT's speak took a number and converted it; keep that working
+bool bgt_speak(double value, int flags = 0) {
+	return bgt_speak("" + value, flags);
+}
+
+// --- the screen reader calls, printed too when --print-speech is on ---
+// bgt_compat.nvgt supplies screen_reader_speak and screen_reader_speak_interrupt, and a
+// converted game that speaks through them would say nothing on the console while printing
+// every speak() line, which reads like the game is silent. The converter renames those
+// calls to these wrappers when --print-speech is used, so one flag covers every way the
+// game talks. With the flag off they are never reached.
+bool bgt_screen_reader_speak(int reader, const string&in text) {
+	if (bgt_print_speech) print(text + "\n");
+	return screen_reader_speak(reader, text);
+}
+bool bgt_screen_reader_speak(const string&in text) {
+	return bgt_screen_reader_speak(0, text);
+}
+bool bgt_screen_reader_speak_interrupt(int reader, const string&in text) {
+	if (bgt_print_speech) print(text + "\n");
+	return screen_reader_speak_interrupt(reader, text);
+}
+bool bgt_screen_reader_speak_interrupt(const string&in text) {
+	return bgt_screen_reader_speak_interrupt(0, text);
+}
+
+// --- BGT's alert(title, text) ---
+// A project that declares its own alert(text) gets that declaration renamed to
+// alert_bgt, and the collision rule takes every alert(...) call with it, including
+// the two-argument calls that were meant for the builtin. This overload is the one
+// the two-argument calls need; it is deliberately the only one here, so a project's
+// own one-argument alert_bgt stays the only match for its own calls.
+int alert_bgt(const string&in title, const string&in text) {
+	return alert(title, text);
+}
+
+// --- AutoIt-style timers (milliseconds) ---
+uint64 TimerInit() {
+	return ticks();
+}
+uint64 TimerDiff(uint64 handle) {
+	return ticks() - handle;
+}
+
+// --- AutoIt-style message box ---
+int msgbox(int flags, const string&in title, const string&in text) {
+	return alert(title, text);
+}
+int MsgBox(int flags, const string&in title, const string&in text) {
+	return alert(title, text);
+}
+
+// --- simple ini file support (IniRead / IniWrite) ---
+string bgt2nvgt_trim(const string&in s) {
+	int start = 0;
+	int finish = int(s.length());
+	// Compared as characters, not as codes. s[k] hands back the character itself in this engine,
+	// so the old test against 32, 9, 13 and 10 was never true and this function returned every
+	// string exactly as it was given, whitespace and all: every ini section and key a converted
+	// game read kept its spaces.
+	while (start < finish and bgt2nvgt_is_space(s.substr(start, 1))) start++;
+	while (finish > start and bgt2nvgt_is_space(s.substr(finish - 1, 1))) finish--;
+	if (finish <= start) return "";
+	return s.substr(start, finish - start);
+}
+
+bool bgt2nvgt_is_space(const string&in c) {
+	return c == " " or c == "\t" or c == "\r" or c == "\n";
+}
+
+string IniRead(const string&in filename, const string&in section, const string&in key, const string&in def) {
+	if (!file_exists(filename)) return def;
+	string[]@lines = file_get_contents(filename).split("\n");
+	string want_section = bgt2nvgt_trim(section);
+	string want_key = bgt2nvgt_trim(key);
+	bool in_section = false;
+	for (uint i = 0; i < lines.length(); i++) {
+		string line = bgt2nvgt_trim(lines[i]);
+		if (line.length() < 1 or line.starts_with(";") or line.starts_with("#")) continue;
+		if (line.starts_with("[") and line.ends_with("]")) {
+			in_section = bgt2nvgt_trim(line.substr(1, line.length() - 2)) == want_section;
+			continue;
+		}
+		if (!in_section) continue;
+		int eq = line.find_first("=");
+		if (eq < 1) continue;
+		if (bgt2nvgt_trim(line.substr(0, eq)) == want_key)
+			return bgt2nvgt_trim(line.substr(eq + 1));
+	}
+	return def;
+}
+
+bool IniWrite(const string&in filename, const string&in section, const string&in key, const string&in value) {
+	string[]@lines = file_exists(filename) ? file_get_contents(filename).split("\n") : string[]();
+	string want_section = bgt2nvgt_trim(section);
+	string want_key = bgt2nvgt_trim(key);
+	string new_line = want_key + "=" + value;
+	string new_section = "[" + want_section + "]";
+	bool in_section = false;
+	bool wrote = false;
+	bool section_seen = false;
+	string[] out_lines;
+	for (uint i = 0; i < lines.length(); i++) {
+		string line = bgt2nvgt_trim(lines[i]);
+		if (line.starts_with("[") and line.ends_with("]")) {
+			if (in_section and !wrote) {
+				out_lines.insert_last(new_line);
+				wrote = true;
+			}
+			in_section = bgt2nvgt_trim(line.substr(1, line.length() - 2)) == want_section;
+			if (in_section) section_seen = true;
+		}
+		if (in_section and !wrote) {
+			int eq = line.find_first("=");
+			if (eq > 0 and bgt2nvgt_trim(line.substr(0, eq)) == want_key) {
+				out_lines.insert_last(new_line);
+				wrote = true;
+				continue;
+			}
+		}
+		out_lines.insert_last(lines[i]);
+	}
+	if (!section_seen) {
+		out_lines.insert_last(new_section);
+		out_lines.insert_last(new_line);
+		wrote = true;
+	} else if (!wrote) {
+		out_lines.insert_last(new_line);
+	}
+	string text = "";
+	for (uint i = 0; i < out_lines.length(); i++) {
+		text += out_lines[i];
+		if (i + 1 < out_lines.length()) text += "\n";
+	}
+	return file_put_contents(filename, text);
+}
+
+// --- BGT engine builtins that NVGT does not provide ---
+// These are shims, not BGT behaviour: a game that used them to pick a sound
+// device or a screen reader library path gets the NVGT default instead.
+array<string>@ list_sound_devices() {
+	array<string>@ devices = array<string>();
+	return devices;
+}
+bool open_sound_device(int device) {
+	return true;
+}
+bool screen_reader_set_library_path(int reader, const string& in path) {
+	return true;
+}
+string number_to_hex_string(double n) {
+	int v = int(n);
+	string digits = "0123456789ABCDEF";
+	string res = "";
+	if (v == 0) return "0";
+	while (v > 0) {
+		res = digits.substr(v % 16, 1) + res;
+		v /= 16;
+	}
+	return res;
+}
+// --- array helpers the decompiler emits -------------------------------------
+// BGT documents array length only as the method length() (see
+// object_reference/array/methods/length.txt in the BGT 1.3 documentation), and
+// no get_length or get_size function appears anywhere in those 444 pages. The
+// recovered sources call x.get_length() and x.get_size() on arrays, so these are
+// decompiler names for the same thing, implemented here as an inference rather
+// than from the documentation. NVGT has no template functions, so this is one
+// overload per built-in element type: an array of the game's own class cannot be
+// covered here at all, and rule 12 rewrites those to the method instead.
+int get_length(const int[]@a) { return a is null ? 0 : int(a.length()); }
+int get_length(const uint[]@a) { return a is null ? 0 : int(a.length()); }
+int get_length(const float[]@a) { return a is null ? 0 : int(a.length()); }
+int get_length(const double[]@a) { return a is null ? 0 : int(a.length()); }
+int get_length(const string[]@a) { return a is null ? 0 : int(a.length()); }
+int get_length(const bool[]@a) { return a is null ? 0 : int(a.length()); }
+int get_size(const int[]@a) { return a is null ? 0 : int(a.length()); }
+int get_size(const uint[]@a) { return a is null ? 0 : int(a.length()); }
+int get_size(const float[]@a) { return a is null ? 0 : int(a.length()); }
+int get_size(const double[]@a) { return a is null ? 0 : int(a.length()); }
+int get_size(const string[]@a) { return a is null ? 0 : int(a.length()); }
+int get_size(const bool[]@a) { return a is null ? 0 : int(a.length()); }
+
+// --- BGT calls NVGT has no counterpart for ---
+
+// BGT's sound.load_from_memory(data) loaded a sound from bytes in memory. NVGT's sound
+// loads encoded files from disk or from a pack, and load_pcm wants raw samples rather
+// than a file, so the bytes are written to a temporary file, loaded, and deleted.
+bool bgt_load_from_memory(sound@s, const string&in data) {
+	if (@s == null) return false;
+	if (data.length() < 1) return false;
+	string tmp = "bgt_mem_sound_" + random(100000, 999999) + ".tmp";
+	file f;
+	if (!f.open(tmp, "wb")) return false;
+	f.write(data);
+	f.close();
+	bool ok = s.load(tmp);
+	file_delete(tmp);
+	return ok;
+}
+
+// BGT's keys module could pretend a key was held: force_key_down(KEY_LCONTROL) made
+// key_down(KEY_LCONTROL) answer true until reset_all_forced_keys() was called, which is
+// how a game offers a latched modifier. NVGT has no such switch, and key_down() is the
+// compiler's own function, so it cannot be replaced from here. The converter therefore
+// rewrites every key_down(...) call in a project that uses force_key_down into
+// bgt_key_down(...), which answers for the forced keys first and asks NVGT for the rest.
+// The forced set is keyed by the key code written as text, because that is what a
+// dictionary takes.
+dictionary bgt_forced_keys;
+void force_key_down(int k) {
+	bgt_forced_keys.set("" + k, true);
+}
+void reset_all_forced_keys() {
+	// NVGT's dictionary has no clear() or deleteAll(); a fresh one empties it
+	bgt_forced_keys = dictionary();
+}
+bool bgt_key_down(int k) {
+	bool held;
+	if (bgt_forced_keys.get("" + k, held)) return held;
+	return key_down(k);
+}
+
+// BGT's shell_execute runs a program or opens a URL, and NVGT has no equivalent:
+// the engine has no such symbol at all. The converter points BGT's call here so
+// the converted game still compiles. It does nothing and says so once, because
+// silently pretending to open a mail client or a browser would be worse than
+// saying it is not there. The forum's own answer to "how do I send email from
+// BGT" is to call a script on a server, which in NVGT is url_post.
+bool bgt_shell_execute_spoken = false;
+void shell_execute(const string&in command) {
+	if (!bgt_shell_execute_spoken) {
+		bgt_shell_execute_spoken = true;
+		speak("This game tried to open another program, which this build cannot do.");
+	}
+}
+
+// --- BGT's main loop pump ---
+// A BGT game's main loop is almost always "while(true) { update_game_window(); ... }".
+// BGT's update_game_window processes window messages and input and returns at once.
+// NVGT has no such symbol, and its own loops call wait(), which pumps the same things
+// and then sleeps for the given milliseconds. One millisecond keeps a converted loop
+// at about the speed a BGT game expects without spinning a core at full speed.
+// This is compile-checked only: what a converted window does on screen has not been
+// watched, and cannot be from here.
+void update_game_window() {
+	wait(1);
+}
+
+// --- BGT's vector and pathfinder ---
+// Written from BGT 1.3's own documentation: the pathfinder object, its properties,
+// its five methods and the callback signature. Where that documentation is silent,
+// the choice made here is written next to the code and listed in the report the
+// converter writes, so nobody has to guess which parts are BGT's behaviour and
+// which are ours.
+// NVGT already defines vector (x, y, z), so none is declared here.
+funcdef int bgt_pathfinder_callback(int x, int y, int parent_x, int parent_y, string user_data);
+
+class bgt_pathfinder {
+	// documented properties, with BGT's documented defaults
+	int desperation_factor = 0;
+	bool allow_diagonals = false;
+	int search_range = 0;
+	bool active = false;
+
+	private bgt_pathfinder_callback@ callback = null;
+	private int map_w = 0, map_h = 0;
+	private bool cancelled = false;
+
+	bool create_map(int x_size, int y_size) {
+		// the documented limit is 10000 by 10000
+		if (x_size < 1 or y_size < 1 or x_size > 10000 or y_size > 10000) return false;
+		map_w = x_size;
+		map_h = y_size;
+		active = true;
+		return true;
+	}
+
+	bool destroy_map() {
+		bool had = active;
+		active = false;
+		map_w = 0;
+		map_h = 0;
+		return had;
+	}
+
+	bool set_callback_function(bgt_pathfinder_callback@ cb) {
+		if (@cb == null) return false;
+		@callback = cb;
+		return true;
+	}
+
+	bool cancel() {
+		cancelled = true;
+		return true;
+	}
+
+	// the callback's user_data argument is passed through a field: a plain local
+	// variable is not accepted as a reference argument to a funcdef handle
+	private string ud_store;
+	private int cost_of(int x, int y, int px, int py) {
+		int risk = callback(x, y, px, py, ud_store);
+		if (risk < 0) risk = 0;
+		if (risk > 10) risk = 10;
+		// documented: the desperation factor outweighs the risk, so a square with
+		// risk 9 under a desperation of 8 costs 1, and risk 5 under 8 costs 0
+		int c = risk - desperation_factor;
+		return c < 0 ? 0 : c;
+	}
+
+	vector[] find(int source_x, int source_y, int destination_x, int destination_y, string user_data = "") {
+		vector[] none;
+		// documented: a map must be set up and a callback must be set
+		if (!active or @callback == null) return none;
+		if (source_x < 0 or source_y < 0 or destination_x < 0 or destination_y < 0) return none;
+		if (source_x >= map_w or destination_x >= map_w or source_y >= map_h or destination_y >= map_h) return none;
+		// silent in the documentation: a search from a square to itself. Returning an
+		// empty path is the reading that cannot be mistaken for "you are already there
+		// and the path is one square long", and the report says so.
+		if (source_x == destination_x and source_y == destination_y) return none;
+		cancelled = false;
+		ud_store = user_data;
+		int total = map_w * map_h;
+		int[] g_score(total);
+		int[] came_from(total);
+		bool[] closed(total);
+		bool[] opened(total);
+		for (int i = 0; i < total; i++) { g_score[i] = -1; came_from[i] = -1; }
+		int[] open_list;
+		int start = source_y * map_w + source_x;
+		int goal = destination_y * map_w + destination_x;
+		g_score[start] = 0;
+		opened[start] = true;
+		open_list.insert_last(start);
+		int[] dx4 = {0, 1, 0, -1};
+		int[] dy4 = {1, 0, -1, 0};
+		int[] dx8 = {0, 1, 0, -1, 1, 1, -1, -1};
+		int[] dy8 = {1, 0, -1, 0, 1, -1, 1, -1};
+		bool found = false;
+		while (open_list.length() > 0) {
+			if (cancelled) return none;
+			// the lowest g wins; ties go to the square opened first, which is the only
+			// tie-break the documentation leaves open
+			int best = 0;
+			for (uint i = 1; i < open_list.length(); i++)
+				if (g_score[open_list[i]] < g_score[open_list[best]]) best = int(i);
+			int current = open_list[best];
+			open_list.remove_at(best);
+			if (current == goal) { found = true; break; }
+			closed[current] = true;
+			int cx = current % map_w;
+			int cy = current / map_w;
+			int steps = allow_diagonals ? 8 : 4;
+			for (int d = 0; d < steps; d++) {
+				int nx, ny;
+				if (allow_diagonals) { nx = cx + dx8[d]; ny = cy + dy8[d]; }
+				else { nx = cx + dx4[d]; ny = cy + dy4[d]; }
+				if (nx < 0 or ny < 0 or nx >= map_w or ny >= map_h) continue;
+				int n = ny * map_w + nx;
+				if (closed[n]) continue;
+				int step_cost = cost_of(nx, ny, cx, cy);
+				if (step_cost >= 10) continue; // documented: 10 means unwalkable
+				int tentative = g_score[current] + step_cost + 1;
+				if (g_score[n] < 0 or tentative < g_score[n]) {
+					g_score[n] = tentative;
+					came_from[n] = current;
+					if (!opened[n]) { opened[n] = true; open_list.insert_last(n); }
+				}
+			}
+		}
+		if (!found) return none;
+		// rebuild, source excluded, destination last
+		int[] rev;
+		int at = goal;
+		while (at != start and at >= 0) { rev.insert_last(at); at = came_from[at]; }
+		if (at < 0) return none;
+		// documented: search_range limits the search; the reading taken here is that it
+		// counts steps in the path, and a longer path counts as not found
+		if (search_range > 0 and int(rev.length()) > search_range) return none;
+		vector[] path;
+		for (int i = int(rev.length()) - 1; i >= 0; i--) {
+			vector v(rev[i] % map_w, rev[i] / map_w);
+			path.insert_last(v);
+		}
+		return path;
+	}
+}

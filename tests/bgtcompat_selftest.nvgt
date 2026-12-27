@@ -46,11 +46,11 @@ void main() {
 	check("a string array counts too", get_length(words) == 3);
 
 	// Number as text, the way BGT wrote it.
-	check("zero", number_to_hex_string(0) == "0x0");
-	check("fifteen", number_to_hex_string(15) == "0xF");
-	check("sixteen", number_to_hex_string(16) == "0x10");
-	check("a thousand", number_to_hex_string(1000) == "0x3E8");
-	check("a fraction keeps the whole part", number_to_hex_string(16.9) == "0x10");
+	check("zero", number_to_hex_string(0) == "0");
+	check("fifteen", number_to_hex_string(15) == "F");
+	check("sixteen", number_to_hex_string(16) == "10");
+	check("a thousand", number_to_hex_string(1000) == "3E8");
+	check("a fraction keeps the whole part", number_to_hex_string(16.9) == "10");
 
 	// Trimming, which every converted file uses on its saved values.
 	check("plain", trim("abc") == "abc");
