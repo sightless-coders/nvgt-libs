@@ -1,0 +1,69 @@
+// bgtcompat.nvgt - the BGT dialect, as bindings over NVGT's own primitives.
+//
+// BGT is dead and NVGT is the engine, so a BGT game runs on NVGT only if the numbers it was
+// written with mean the same thing on the other side. This module holds those conversions as
+// plain functions, with no engine object, no sound device and no window in them, so they can be
+// checked headlessly and shared by every dialect layer instead of being rewritten in each one.
+//
+// The names here carry a bgt_ prefix on purpose: the modules beside this one (the CAEpy ports)
+// already define string_left, string_to_number and friends, and a compatibility layer that
+// collides with the standard library it sits next to is worse than no layer at all. The
+// converter's own generated shim keeps the unqualified BGT names for converted code; the maths
+// it uses lives here.
+
+namespace bgtcompat {
+
+// --- BGT's sound scales ---------------------------------------------------------------------
+//
+// BGT: pan -10000..10000, volume -10000..0, frequency in hertz with 44100 as the normal pitch.
+// NVGT: pan -100..100, volume in decibels with 0 full and -100 silent, pitch with 100 normal.
+
+double pan_to_nvgt(int pan) { return pan / 100.0; }
+double volume_to_nvgt(int volume) { return volume / 100.0; }
+double frequency_to_pitch(int frequency) { return frequency / 441.0; }
+
+// And back again, for reading a value out and reporting it in the game's own units.
+int pan_from_nvgt(double pan) { return int(pan * 100.0); }
+int volume_from_nvgt(double volume) { return int(volume * 100.0); }
+int pitch_to_frequency(double pitch) { return int(pitch * 441.0); }
+
+// --- BGT's array length names ---------------------------------------------------------------
+//
+// BGT documented a length only as a method, and the decompiler wrote it as one: x.get_length().
+// NVGT has x.length(). These are the shapes a converted file still calls, as bindings.
+
+int get_length(const int[]@a) { return a is null ? 0 : int(a.length()); }
+int get_length(const uint[]@a) { return a is null ? 0 : int(a.length()); }
+int get_length(const float[]@a) { return a is null ? 0 : int(a.length()); }
+int get_length(const double[]@a) { return a is null ? 0 : int(a.length()); }
+int get_length(const string[]@a) { return a is null ? 0 : int(a.length()); }
+int get_length(const bool[]@a) { return a is null ? 0 : int(a.length()); }
+
+// --- BGT's number as text -------------------------------------------------------------------
+//
+// BGT's number_to_hex_string took a double, kept the whole part and wrote it in capitals with a
+// leading 0x, which is what a game printed and what a saved file held.
+string number_to_hex_string(double n) {
+	int whole = int(n);
+	if (whole < 0) whole = -whole;
+	if (whole == 0) return "0x0";
+	string digits = "0123456789ABCDEF";
+	string hex = "";
+	while (whole > 0) {
+		hex = digits.substr(whole % 16, 1) + hex;
+		whole = whole / 16;
+	}
+	return "0x" + hex;
+}
+
+// BGT's strings kept their own whitespace rules; a converted file still calls this.
+string trim(const string&in s) {
+	int first = 0;
+	int last = int(s.length()) - 1;
+	while (first <= last and (s.substr(first, 1) == " " or s.substr(first, 1) == "\t")) first++;
+	while (last >= first and (s.substr(last, 1) == " " or s.substr(last, 1) == "\t")) last--;
+	if (last < first) return "";
+	return s.substr(first, last - first + 1);
+}
+
+} // namespace bgtcompat

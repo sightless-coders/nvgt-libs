@@ -42,6 +42,14 @@ jobs:
           "$NVGT" -I include tests/selftest.nvgt 2>&1 | tee /tmp/selftest.log
           { echo '## Selftest'; echo; echo '```'; tail -2 /tmp/selftest.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run the BGT dialect selftest
+        env:
+          NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
+        run: |
+          set -o pipefail
+          "$NVGT" -I include tests/bgtcompat_selftest.nvgt 2>&1 | tee /tmp/bgtcompat.log
+          { echo '## BGT dialect selftest'; echo; echo '```'; tail -2 /tmp/bgtcompat.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Build the example for Windows
         env:
           NVGT: ${{ steps.nvgt.outputs.path }}/nvgt

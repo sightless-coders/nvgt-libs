@@ -125,3 +125,19 @@ Find every beacon before the hunter finds you.
   that leaned on those need work.
 - The geometry port is checked by `tests/selftest.nvgt` (58 checks), not by a game that
   has been played to the end.
+
+## bgtcompat: the BGT dialect as bindings
+
+`include/bgtcompat.nvgt` holds what a BGT game needs the engine to mean, as plain functions over
+NVGT's own primitives: BGT's pan, volume and frequency scales converted to NVGT's pan, decibels and
+pitch and back again, the array length names a decompiled file still calls, and the number-as-hex and
+trim helpers a saved game file passes through. Nothing in it opens a window, a sound device or a
+thread, so it is checked headlessly:
+
+```
+nvgt -I include tests/bgtcompat_selftest.nvgt
+```
+
+25 checks, run by CI on every push beside the library selftest. The names carry a `bgt_` prefix
+because the CAEpy modules here already define `string_left`, `string_to_number` and friends, and a
+compatibility layer that collides with the library beside it is worse than none.
