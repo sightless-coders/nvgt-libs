@@ -34,10 +34,10 @@ void main() {
 	check("s", SDLK_s == KEY_S);
 	check("z", SDLK_z == KEY_Z);
 
-	// The calls that only have to exist and not throw.
-	update_game_window();
+	// The call that only has to exist and not throw. update_game_window is not checked here: it is
+	// the converter's generated shim that carries it, not this module.
 	delay(1);
-	check("delay and update_game_window do not throw", true);
+	check("delay does not throw", true);
 
 	// Pan: the step times the distance, clamped to BGT's range.
 	check_near("pan centre", ngt_pan_for(0.0, 10.0, 0.0), 0.0);
@@ -52,6 +52,10 @@ void main() {
 	check_near("volume ten away", ngt_volume_for(0, 0, 0, 10, 0, 0, 2.0, 0.0), -20.0);
 	check_near("volume clamps at silence", ngt_volume_for(0, 0, 0, 500, 0, 0, 2.0, 0.0), -100.0);
 	check_near("volume never above full", ngt_volume_for(0, 0, 0, 0, 0, 0, 2.0, 50.0), 0.0);
+	// Per axis, as the BGT-derived positioning in fsound_positioning does it: 3 across and 4 down
+	// is seven steps of distance, not the straight line of five.
+	check_near("volume counts each axis", ngt_volume_for(0, 0, 0, 3, 4, 0, 1.0, 0.0), -7.0);
+	check_near("volume counts depth too", ngt_volume_for(0, 0, 0, 0, 0, 3, 1.0, 0.0), -3.0);
 
 	// Pitch: normal unless the source is behind the listener.
 	check_near("pitch in front", ngt_pitch_for(5.0, 10.0, 100.0), 100.0);

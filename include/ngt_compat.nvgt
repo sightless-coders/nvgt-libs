@@ -86,17 +86,19 @@ void delay(int milliseconds) {
 	wait(milliseconds);
 }
 
-// NGT's update_game_window() sat at the top of every game loop. NVGT pumps events in wait() and
-// in its input calls, so there is nothing left for it to do; games that call it keep working.
-void update_game_window() {
-}
+// NGT's update_game_window() sat at the top of every game loop. It is not defined here: the
+// converter's generated shim already carries one for converted BGT games, and two definitions in
+// the same build is a "multiple matching signatures" error.
 
 // --- sounds ---------------------------------------------------------------------------------
 
 // NGT's set_position took the listener, the source, a pitch falloff and the pan/volume steps and
-// worked out pan, volume and pitch itself. NVGT's sound has pan, volume and pitch in BGT's own
-// units, so the numbers come out the same shape; the curve is this file's, not NGT's, and it has
-// not been compared against a BGT build yet. Treat it as an approximation until somebody does.
+// worked out pan, volume and pitch itself, inside its runtime. That curve cannot be read out of
+// anything here, so this follows the BGT-derived positioning in this repository's
+// fsound_positioning (a port of Carter Temm's bgt_includes): pan steps with the x distance, volume
+// falls by each axis's distance, pitch drops when the source is behind. It is still an
+// approximation - a port of the BGT family, not a measurement of a BGT build - and it is labelled
+// as one wherever it is described.
 void ngt_set_position(sound@ handle, double listener_x, double listener_y, double listener_z,
 	double source_x, double source_y, double source_z, double theta,
 	double pan_step, double volume_step, double behind_pitch_decrease,
@@ -118,10 +120,15 @@ double ngt_pan_for(double dx, double pan_step, double start_pan) {
 
 double ngt_volume_for(double listener_x, double listener_y, double listener_z,
 	double source_x, double source_y, double source_z, double volume_step, double start_volume) {
-	double dx = source_x - listener_x;
-	double dy = source_y - listener_y;
-	double dz = source_z - listener_z;
-	double volume = start_volume - sqrt(dx * dx + dy * dy + dz * dz) * volume_step;
+	// Per axis, not straight-line distance. This follows the BGT-derived positioning in this
+	// repository's fsound_positioning (ported from Carter Temm's bgt_includes), where the volume
+	// falls by each axis's own distance: a source 3 across and 4 down is 7 steps away, not 5.
+	// NGT's own curve lived inside its runtime and cannot be read, so the nearest evidence is the
+	// BGT family, and matching it beats inventing a third answer.
+	double dx = abs(source_x - listener_x);
+	double dy = abs(source_y - listener_y);
+	double dz = abs(source_z - listener_z);
+	double volume = start_volume - (dx + dy + dz) * volume_step;
 	if (volume < -100.0) volume = -100.0;
 	if (volume > 0.0) volume = 0.0;
 	return volume;
