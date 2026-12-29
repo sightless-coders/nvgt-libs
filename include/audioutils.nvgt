@@ -1,0 +1,322 @@
+/*
+audioutils.nvgt
+
+Synthesis and audio buffers: build a sound in memory as an array of floats, shape it, and hand
+it to a sound object without a file on disk.
+
+    float[]@ tone = sinewave(440, 500, 0.8);      // 440 Hz for half a second
+    float[]@ shaped = adsr_envelope(tone, 10, 50, 0.7, 200);
+    sound@ s = push_audio(shaped);
+    s.play();
+
+What is here: `clamp`, `pack_audio` and `unpack_audio` for turning a float array into bytes and
+back, the four waveforms `sinewave`, `saw_wave`, `pulse_wave` and `triangle_wave`, `white_noise`,
+`silence`, `dc_offset`, `amplitude`, `flip_polarity`, `ringmod` with `pad_shortest`, and
+`adsr_envelope`.
+
+**Sampling rates and frequencies above Nyquist.** The waveforms clamp their frequency to the
+Nyquist limit, half the sample rate, because a wave above it cannot be represented: asking for
+30 kHz at 44.1 kHz gives the 22.05 kHz wave instead of a crash. A frequency of zero has no wave
+to draw, so it gives silence. Every generator's `dur` is in milliseconds.
+
+**Envelopes on a short buffer.** If attack, decay and release together are longer than the
+buffer, the three are scaled down together so they fit, and the sustain part becomes whatever is
+left. The audio is never stretched: a 10 ms blip with a one second envelope gets a squeezed
+envelope over the 10 ms. A phase that works out to zero samples is skipped instead of dividing
+by zero.
+
+**Pushing audio into a sound.** `push_memory` does not exist in NVGT 0.90.0-dev, so the four
+`push_audio` overloads go through `load_memory`, which is what this build has. `load_memory`
+takes a sound file's bytes, not raw samples, so the float overloads wrap the samples in a WAV
+header first, and the string overloads expect the caller to pass a whole sound file's bytes.
+The `stream_end` argument has no equivalent here and is accepted and ignored, so a streaming
+caller that relied on it should not.
+*/
+
+// There is no `pi` constant in this build, so the module carries its own.
+const double audio_pi = 3.14159265358979323846;
+
+// `clamp` itself is built into NVGT with the same signature, so the module does not define it:
+// his clamp(value, min, max) call sites still resolve, to the engine's own.
+
+string pack_audio(float[] data)
+{
+	datastream ds;
+	ds.binary = true;
+	for (uint i = 0; i < data.length(); i++)
+		ds.write_float(data[i]);
+	return ds.str();
+}
+
+/* Bytes back to floats. The stream is filled from the string now, which the original never did,
+ * and the count comes from the byte length rather than from the stream's good flag. */
+float[]@ unpack_audio(string data)
+{
+	datastream ds(data);
+	ds.binary = true;
+	float[] result;
+	uint count = data.length() / 4;
+	for (uint i = 0; i < count; i++)
+		result.insert_last(ds.read_float());
+	return @result;
+}
+
+float[]@ sinewave(uint freq, double dur, double amp = 1.0, uint sr = 44100)
+{
+	uint num_samples = (dur / 1000) * sr;
+	float[] samples;
+	samples.resize(num_samples);
+	double phi = 0.0;
+	const double delta = 2 * audio_pi * freq / sr;
+	uint t;
+	for (t = 0; t < num_samples; t++)
+	{
+		samples[t] = amp * sin(phi);
+		phi += delta;
+	}
+	return @samples;
+}
+
+void pad_shortest(float[]@ first, float[]@ second)
+{
+	if (first.length() > second.length())
+	{
+		while (second.length() != first.length())
+			second.insert_last(0.0);
+	}
+	else
+	{
+		while (first.length() != second.length())
+			first.insert_last(0.0);
+	}
+}
+
+float[]@ ringmod(float[]@ modulator, float[]@ carrier)
+{
+	pad_shortest(carrier, modulator);
+	float[] result;
+	result.resize(carrier.length());
+	for (uint i = 0; i < carrier.length(); i++)
+		result[i] = carrier[i] * modulator[i];
+	return @result;
+}
+
+/* The frequency the waveforms can actually draw: the Nyquist limit at the top, and one sample
+ * per cycle at the bottom, so a period is never zero and never a fraction. */
+uint wave_freq(uint freq, uint sr)
+{
+	uint top = sr / 2;
+	if (top < 1)
+		top = 1;
+	if (freq > top)
+		return top;
+	return freq;
+}
+
+string le16(int value)
+{
+	return ascii_to_character(value & 0xFF) + ascii_to_character((value >> 8) & 0xFF);
+}
+
+string le32(uint value)
+{
+	return ascii_to_character(value & 0xFF) + ascii_to_character((value >> 8) & 0xFF) +
+		ascii_to_character((value >> 16) & 0xFF) + ascii_to_character((value >> 24) & 0xFF);
+}
+
+/* A WAV file in memory, 16 bit mono or stereo, from floats in the range -1 to 1. This is what
+ * makes push_audio possible in this build: load_memory wants a sound file, not raw samples. */
+string wav_bytes(float[]@ data, uint sr = 44100, uint channels = 1)
+{
+	uint frames = data.length();
+	uint data_size = frames * 2;
+	string header = "RIFF" + le32(36 + data_size) + "WAVE" + "fmt " + le32(16) +
+		le16(1) + le16(int(channels)) + le32(sr) + le32(sr * channels * 2) +
+		le16(int(channels * 2)) + le16(16) + "data" + le32(data_size);
+	string pcm;
+	for (uint i = 0; i < frames; i++)
+	{
+		int sample = int(clamp(data[i], -1.0, 1.0) * 32767.0);
+		pcm += le16(sample);
+	}
+	return header + pcm;
+}
+
+sound@ push_audio(float[]@ data, uint sr = 44100, uint channels = 1, bool stream_end = false)
+{
+	sound s;
+	s.load_memory(wav_bytes(data, sr, channels));
+	return @s;
+}
+
+sound@ push_audio(const string&in bytes, uint sr = 44100, uint channels = 1, bool stream_end = false)
+{
+	sound s;
+	s.load_memory(bytes);
+	return @s;
+}
+
+bool push_audio(sound@ s, float[]@ data, uint sr = 44100, uint channels = 1, bool stream_end = false)
+{
+	if (@s == null)
+		return false;
+	return s.load_memory(wav_bytes(data, sr, channels));
+}
+
+bool push_audio(sound@ s, const string&in bytes, uint sr = 44100, uint channels = 1, bool stream_end = false)
+{
+	if (@s == null)
+		return false;
+	return s.load_memory(bytes);
+}
+
+float[]@ silence(float dur, uint sr = 44100)
+{
+	uint num_samples = (dur / 1000) * sr;
+	float[] result;
+	result.resize(num_samples);
+	return @result;
+}
+
+/* Noise as a two-valued square wave: each sample is +amp or -amp. `density` runs from 0, which
+ * is every sample at -amp, to 1, which is a fair coin between the two, the most noise this can
+ * be. It is not gaussian noise, and it is not a square wave at a frequency either. */
+float[]@ white_noise(float dur, float amp = 1.0, float density = 1.0, uint sr = 44100, uint channels = 1)
+{
+	density = float(clamp(density, 0.0, 1.0));
+	density /= 2;
+	density *= 100;
+	uint num_samples = (dur / 1000) * sr * channels;
+	float[] result;
+	result.reserve(num_samples);
+	for (uint i = 0; i < num_samples; i++)
+		result.insert_last(random_bool(density) ? amp : -amp);
+	return @result;
+}
+
+float[]@ saw_wave(uint freq, double dur, double amp = 1.0, uint sr = 44100)
+{
+	uint num_samples = (dur / 1000) * sr;
+	if (freq == 0)
+		return silence(dur, sr);
+	float[] samples;
+	samples.resize(num_samples);
+	double period = sr / double(wave_freq(freq, sr));
+	uint whole = uint(period);
+	for (uint t = 0; t < num_samples; t++)
+		samples[t] = amp * (2.0 * ((t % whole) / period) - 1.0);
+	return @samples;
+}
+
+float[]@ amplitude(float[]@ data, float amp)
+{
+	float[] result;
+	result.reserve(data.length());
+	for (uint i = 0; i < data.length(); i++)
+		result.insert_last(data[i] * amp);
+	return @result;
+}
+
+float[]@ flip_polarity(float[]@ data)
+{
+	return amplitude(data, -1.0);
+}
+
+float[]@ dc_offset(float value, float dur, uint sr = 44100)
+{
+	uint num_samples = (dur / 1000) * sr;
+	float[] result;
+	result.reserve(num_samples);
+	for (uint i = 0; i < num_samples; i++)
+		result.insert_last(value);
+	return @result;
+}
+
+float[]@ pulse_wave(uint freq, float dur, float pulse_width = 0.5, float amp = 1.0, float sr = 44100)
+{
+	uint num_samples = uint((dur / 1000.0) * sr);
+	if (freq == 0)
+		return silence(dur, uint(sr));
+	float[] samples(num_samples);
+	uint period = uint(sr / wave_freq(freq, uint(sr)));
+	uint high_time = uint(period * pulse_width);
+	for (uint t = 0; t < num_samples; t++)
+	{
+		if ((t % period) < high_time)
+			samples[t] = amp;
+		else
+			samples[t] = -amp;
+	}
+	return @samples;
+}
+
+float[]@ triangle_wave(uint freq, float dur, float amp = 1.0, uint sr = 44100)
+{
+	uint num_samples = uint((dur / 1000.0) * sr);
+	if (freq == 0)
+		return silence(dur, sr);
+	float[] samples(num_samples);
+	float period = sr / float(wave_freq(freq, sr));
+	float half_period = period / 2;
+	for (uint t = 0; t < num_samples; t++)
+	{
+		float pos_in_period = float(t % uint(period));
+		if (pos_in_period < half_period)
+			samples[t] = 2.0 * amp * (pos_in_period / half_period) - amp;
+		else
+			samples[t] = 2.0 * amp * (1.0 - (pos_in_period - half_period) / half_period) - amp;
+	}
+	return @samples;
+}
+
+/* The four phases, squeezed into the buffer when they do not fit, and each one skipped when it
+ * works out to no samples at all. */
+float[]@ adsr_envelope(float[]@ data, float attack, float decay, float sustain, float release, float sr = 44100)
+{
+	uint total_samples = data.length();
+	uint attack_samples = uint((attack / 1000.0) * sr);
+	uint decay_samples = uint((decay / 1000.0) * sr);
+	uint release_samples = uint((release / 1000.0) * sr);
+	uint64 wanted = uint64(attack_samples) + uint64(decay_samples) + uint64(release_samples);
+	if (wanted > total_samples and wanted > 0)
+	{
+		// squeeze all three down together so they fit, rather than wrapping round
+		attack_samples = uint(uint64(attack_samples) * total_samples / wanted);
+		decay_samples = uint(uint64(decay_samples) * total_samples / wanted);
+		release_samples = uint(uint64(release_samples) * total_samples / wanted);
+		// rounding can leave a few samples over; the sustain phase takes them
+		while (uint64(attack_samples) + uint64(decay_samples) + uint64(release_samples) > total_samples)
+		{
+			if (release_samples > 0)
+				release_samples--;
+			else if (decay_samples > 0)
+				decay_samples--;
+			else if (attack_samples > 0)
+				attack_samples--;
+		}
+	}
+	uint sustain_samples = total_samples - (attack_samples + decay_samples + release_samples);
+	float[] envelope(total_samples);
+	uint t = 0;
+	if (attack_samples > 0)
+	{
+		for (uint i = 0; i < attack_samples; i++, t++)
+			envelope[t] = i / float(attack_samples);
+	}
+	if (decay_samples > 0)
+	{
+		for (uint i = 0; i < decay_samples; i++, t++)
+			envelope[t] = 1.0 - (1.0 - sustain) * (i / float(decay_samples));
+	}
+	for (uint i = 0; i < sustain_samples; i++, t++)
+		envelope[t] = sustain;
+	if (release_samples > 0)
+	{
+		for (uint i = 0; i < release_samples; i++, t++)
+			envelope[t] = sustain * (1.0 - (i / float(release_samples)));
+	}
+	float[] result(total_samples);
+	for (t = 0; t < total_samples; t++)
+		result[t] = data[t] * envelope[t];
+	return @result;
+}

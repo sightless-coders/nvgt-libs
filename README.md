@@ -34,7 +34,8 @@ LICENSE) with the credits above kept intact.
 ## What is in the box
 
 ```
-include/            one .nvgt per CAEpy .py module, plus achievement, cards, collider,
+include/            one .nvgt per CAEpy .py module, plus achievement, audioutils, cards,
+                    collider,
                     dice, door,
                     game_object, hazard, map, music_system, scoreboard, wall_tones,
                     weapons, weapons_simple and game_skeleton
@@ -910,6 +911,78 @@ the round trip.
 reload restoring both fields, a name with a tab in it, a description with a line break in it, a
 backslash and a literal escape sequence, a missing file, a file with junk lines, the escape
 functions on their own, and speech being allowed without blocking.
+
+## audioutils
+
+Synthesis and audio buffers: build a sound in memory as an array of floats, shape it, and hand
+it to a sound object without a file on disk.
+
+```
+#include "audioutils.nvgt"
+
+void main() {
+	float[]@ tone = sinewave(440, 500, 0.8);           // 440 Hz for half a second
+	float[]@ shaped = adsr_envelope(tone, 10, 50, 0.7, 200);
+	sound@ s = push_audio(shaped);
+	s.play();
+}
+```
+
+- `pack_audio(data)` and `unpack_audio(bytes)`: a float array to bytes and back.
+- `sinewave`, `saw_wave`, `pulse_wave`, `triangle_wave`: `(freq, dur_in_ms, amp, sr)`. `silence`,
+  `dc_offset`, `white_noise`.
+- `amplitude`, `flip_polarity`, `ringmod` with `pad_shortest`, `adsr_envelope`.
+- `wav_bytes(data, sr, channels)`: a WAV file in memory, 16 bit, from floats. Added because
+  `push_audio` needs it in this build; it is useful on its own.
+- `push_audio(data_or_bytes)` and `push_audio(sound, data_or_bytes)`: a sound object with the
+  audio already in it.
+
+**Frequencies at and above the sample rate.** A wave above half the sample rate cannot be
+represented, so the frequency is clamped to Nyquist: asking for 30 kHz at 44.1 kHz gives the
+22.05 kHz wave rather than a divide by zero, which is what the original did at any frequency at
+or above the sample rate (its period went to zero and it took a remainder against it). A
+frequency of zero has no wave to draw and gives silence. A triangle at exactly the sample rate
+used to come out as a constant; it is now the Nyquist wave, which alternates.
+
+**Envelopes longer than the buffer.** If attack, decay and release together are longer than the
+buffer, all three are scaled down together so they fit, and the sustain part takes what is left.
+The audio is never stretched: a 10 millisecond blip with a one second envelope gets a squeezed
+envelope over the 10 milliseconds. The original computed the sustain length in unsigned
+arithmetic, so that case wrapped round to a huge number and wrote past the end of the array. A
+phase that works out to zero samples is skipped rather than dividing by zero.
+
+**Pushing audio into a sound, and this build.** `push_memory` does not exist in NVGT
+0.90.0-dev, and neither does an empty `load("")` that prepares a sound for it. What exists is
+`load_memory(bytes)`, which takes a sound file's bytes. So the float overloads wrap the samples
+in a WAV header with `wav_bytes` and load that, and the string overloads take whatever sound
+file bytes the caller has. The `stream_end` argument has no equivalent and is accepted and
+ignored: a caller that relied on it should not.
+
+**Handles back from a function.** `unpack_audio` and the two `push_audio` overloads that return
+a handle build the object locally and return a handle to it. In this build that is safe: value
+objects are reference counted, so the handle keeps the object alive after the function returns.
+Checked with a user class and with a float array held through a few hundred allocations, and
+both kept their contents. It was not checked with a `sound` itself, because the machine this was
+ported on has no audio device and creating one there fails; `sound` is a class of the same kind,
+but that last step is unproven.
+
+**Two build notes.** `clamp` is built into NVGT with the same signature, so the module does not
+define its own: his `clamp(value, min, max)` call sites resolve to the engine's. And there is no
+`pi` constant in this build, so the module carries `audio_pi`.
+
+**White noise is a two-valued square wave.** Each sample is `+amp` or `-amp`, never anything
+between. `density` runs from 0, which is every sample at `-amp`, to 1, which is a fair coin
+between the two, the most noise it can make. The original's halving and multiplying by a hundred
+is what produces that, and it is kept on purpose: without the halving, density 1 would be every
+sample at `+amp`, which is not noise at all. It is not gaussian noise and it is not a square
+wave at a frequency either.
+
+`tests/audioutils_selftest.nvgt` checks the pack and unpack round trip including a byte count
+that is not a whole float, every waveform's length and shape, a frequency above the sample rate,
+a triangle at exactly the sample rate, zero hertz, silence and dc, amplitude and polarity, ring
+modulation of two different lengths, white noise at both densities, an envelope on a buffer far
+too short for it, an envelope with no phases at all, and the WAV header and sample conversion
+down to the bytes.
 
 ## Building
 

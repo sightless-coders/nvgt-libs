@@ -1,0 +1,205 @@
+// audioutils_selftest.nvgt - headless checks for the audio utilities.
+// Run with: nvgt -I include tests/audioutils_selftest.nvgt
+// No sound device is needed: every check is on the buffers and on the bytes a WAV would be made
+// of. push_audio itself cannot be run on a machine with no audio device.
+#include "../include/audioutils.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok)
+{
+	if (ok)
+		print("PASS " + name);
+	else
+	{
+		print("FAIL " + name);
+		failures++;
+	}
+}
+
+bool near(double a, double b, double slack = 0.000001)
+{
+	double d = a - b;
+	if (d < 0)
+		d = -d;
+	return d < slack;
+}
+
+float[]@ tone(uint count, float value = 0.0)
+{
+	float[] a;
+	a.resize(count);
+	for (uint i = 0; i < count; i++)
+		a[i] = value;
+	return @a;
+}
+
+void main()
+{
+	// clamp, which is the engine's own
+	check("clamp holds the top", clamp(5.0, 0.0, 1.0) == 1.0);
+	check("clamp holds the bottom", clamp(-2.0, 0.0, 1.0) == 0.0);
+	check("clamp passes a value inside through", clamp(0.5, 0.0, 1.0) == 0.5);
+
+	// packing and unpacking
+	float[] data;
+	data.insert_last(0.5);
+	data.insert_last(-0.25);
+	data.insert_last(1.0);
+	data.insert_last(-1.0);
+	data.insert_last(0.0);
+	string packed = pack_audio(data);
+	check("five floats pack to twenty bytes", packed.length() == 20);
+	float[]@ back = unpack_audio(packed);
+	check("the same number of floats comes back", back.length() == 5);
+	check("the first survives", back[0] == 0.5);
+	check("a negative survives", back[1] == -0.25);
+	check("one survives", back[2] == 1.0);
+	check("minus one survives", back[3] == -1.0);
+	check("zero survives", back[4] == 0.0);
+
+	// an empty buffer and a byte count that is not a whole float
+	check("an empty buffer packs to nothing", pack_audio(tone(0)).length() == 0);
+	float[]@ none = unpack_audio("");
+	check("nothing unpacks to nothing", none.length() == 0);
+	float[]@ ragged = unpack_audio(packed.substr(0, 18)); // four and a half floats
+	check("a ragged byte count unpacks only whole floats", ragged.length() == 4);
+
+	// the waveforms
+	float[]@ sine = sinewave(440, 100);
+	check("a sine of a tenth of a second at 44100 is 4410 samples", sine.length() == 4410);
+	check("a sine starts at zero", near(sine[0], 0.0));
+	check("a sine stays inside its amplitude", sine[100] >= -1.0 and sine[100] <= 1.0);
+	float[]@ quiet = sinewave(440, 100, 0.5);
+	check("the amplitude is respected", quiet[100] >= -0.5 and quiet[100] <= 0.5);
+
+	float[]@ saw = saw_wave(1000, 10);
+	check("a saw of ten milliseconds at 44100 is 441 samples", saw.length() == 441);
+	check("a saw starts at the bottom", near(saw[0], -1.0));
+	float[]@ pulse = pulse_wave(1000, 10);
+	check("a pulse has the right length", pulse.length() == 441);
+	check("a pulse is high at the start", near(pulse[0], 1.0));
+	float[]@ tri = triangle_wave(1000, 10);
+	check("a triangle has the right length", tri.length() == 441);
+	check("a triangle starts at the bottom", near(tri[0], -1.0));
+
+	// above the sample rate, which used to be a divide by zero
+	float[]@ fast_saw = saw_wave(60000, 10);
+	check("a saw above the sample rate still has samples", fast_saw.length() == 441);
+	check("a saw above the sample rate is not silent", fast_saw[0] != fast_saw[1]);
+	float[]@ fast_pulse = pulse_wave(60000, 10);
+	check("a pulse above the sample rate still has samples", fast_pulse.length() == 441);
+	float[]@ fast_tri = triangle_wave(60000, 10);
+	check("a triangle above the sample rate still has samples", fast_tri.length() == 441);
+	float[]@ at_rate = triangle_wave(44100, 5);
+	check("a triangle at the sample rate is not silent", at_rate.length() > 0);
+	bool any_positive = false;
+	for (uint i = 0; i < at_rate.length(); i++)
+		if (at_rate[i] > 0.0)
+			any_positive = true;
+	check("a triangle at the sample rate goes both ways", any_positive);
+
+	// a frequency of zero is silence, not a crash
+	float[]@ zero_saw = saw_wave(0, 10);
+	check("a saw at zero hertz has the right length", zero_saw.length() == 441);
+	check("a saw at zero hertz is silent", zero_saw[0] == 0.0 and zero_saw[200] == 0.0);
+	float[]@ zero_pulse = pulse_wave(0, 10);
+	check("a pulse at zero hertz is silent", zero_pulse[0] == 0.0);
+	float[]@ zero_tri = triangle_wave(0, 10);
+	check("a triangle at zero hertz is silent", zero_tri[0] == 0.0);
+
+	// silence and dc
+	check("silence of ten milliseconds at 44100 is 441 samples", silence(10).length() == 441);
+	check("silence is zero", silence(10)[5] == 0.0);
+	float[]@ dc = dc_offset(0.25, 10);
+	check("a dc offset has the right length", dc.length() == 441);
+	check("a dc offset is the value everywhere", near(dc[0], 0.25) and near(dc[440], 0.25));
+
+	// amplitude and polarity
+	float[]@ loud = amplitude(data, 2.0);
+	check("doubling the amplitude doubles the samples", near(loud[0], 1.0));
+	check("doubling keeps the length", loud.length() == data.length());
+	float[]@ flipped = flip_polarity(data);
+	check("flipping turns the sign round", near(flipped[0], -0.5) and near(flipped[3], 1.0));
+
+	// ring modulation of two different lengths
+	float[]@ carrier = tone(6, 1.0);
+	float[]@ modulator = tone(3, 0.5);
+	float[]@ ringed = ringmod(modulator, carrier);
+	check("ring modulation is as long as the longer buffer", ringed.length() == 6);
+	check("ring modulation multiplies", near(ringed[0], 0.5));
+	check("the padding is silent", near(ringed[5], 0.0));
+	check("the modulator was padded too", modulator.length() == 6);
+
+	// white noise
+	float[]@ noise = white_noise(10, 1.0, 1.0);
+	check("noise has the right length", noise.length() == 441);
+	bool plus = false;
+	bool minus = false;
+	for (uint i = 0; i < noise.length(); i++)
+	{
+		if (noise[i] > 0.0)
+			plus = true;
+		else if (noise[i] < 0.0)
+			minus = true;
+	}
+	check("full density noise goes both ways", plus and minus);
+	float[]@ flat = white_noise(10, 1.0, 0.0);
+	bool all_negative = true;
+	for (uint i = 0; i < flat.length(); i++)
+		if (flat[i] > 0.0)
+			all_negative = false;
+	check("zero density is all one way", all_negative);
+	check("stereo noise is twice as long", white_noise(10, 1.0, 1.0, 44100, 2).length() == 882);
+
+	// the envelope on a short buffer, which used to write past the end
+	float[]@ blip = tone(44, 1.0); // one millisecond
+	float[]@ env = adsr_envelope(blip, 1000, 1000, 0.5, 1000);
+	check("a long envelope on a short buffer keeps the buffer length", env.length() == 44);
+	bool inside = true;
+	for (uint i = 0; i < env.length(); i++)
+		if (env[i] < -0.001 or env[i] > 1.001)
+			inside = false;
+	check("a squeezed envelope stays between zero and one", inside);
+
+	// the envelope on a buffer it fits
+	float[]@ long_tone = tone(4410, 1.0);
+	float[]@ shaped = adsr_envelope(long_tone, 10, 10, 0.5, 10);
+	check("the envelope keeps the length", shaped.length() == 4410);
+	check("the attack starts near zero", shaped[0] < 0.01);
+	check("the middle sits at the sustain level", near(shaped[2205], 0.5, 0.001));
+	check("the release ends near zero", shaped[4409] < 0.01);
+	check("the attack rises", shaped[10] < shaped[200]);
+
+	// envelopes with a phase of no samples at all
+	float[]@ instant = adsr_envelope(long_tone, 0, 0, 0.5, 0);
+	check("an envelope with no attack, decay or release survives", instant.length() == 4410);
+	check("and it is the sustain level throughout", near(instant[0], 0.5) and near(instant[4409], 0.5));
+	float[]@ only_attack = adsr_envelope(long_tone, 10, 0, 1.0, 0);
+	check("an envelope with only an attack survives", only_attack.length() == 4410);
+
+	// the bytes a WAV is made of
+	string wav = wav_bytes(data, 44100, 1);
+	check("a wav starts with RIFF", wav.substr(0, 4) == "RIFF");
+	check("a wav says WAVE", wav.substr(8, 4) == "WAVE");
+	check("a wav has a format chunk", wav.substr(12, 4) == "fmt ");
+	check("a wav has a data chunk", wav.substr(36, 4) == "data");
+	check("a wav of five samples is 44 header bytes and 10 of samples", wav.length() == 54);
+	check("the data size is in the header", wav.substr(40, 4) == le32(10));
+	check("the riff size covers the header and the samples", wav.substr(4, 4) == le32(46));
+	float[]@ half = tone(1, 0.5);
+	string half_wav = wav_bytes(half, 44100, 1);
+	check("half scale becomes half of 32767", half_wav.substr(44, 2) == le16(16383));
+	float[]@ over = tone(1, 2.0);
+	check("a sample over one is clipped", wav_bytes(over, 44100, 1).substr(44, 2) == le16(32767));
+	float[]@ under = tone(1, -2.0);
+	check("a sample under minus one is clipped", wav_bytes(under, 44100, 1).substr(44, 2) == le16(-32767));
+	check("a stereo wav doubles the sample bytes", wav_bytes(tone(2, 0.0), 44100, 2).length() == 48);
+
+	print("---");
+	if (failures == 0)
+		print("all checks passed");
+	else
+		print(failures + " check(s) failed");
+	exit();
+}
