@@ -119,6 +119,19 @@ void main() {
 	check("the cup holds it", tray.get_cup_dice_count() == 1);
 	check("it has the sides it was given", tray.cup_dice[0].sides == 6);
 
+	// a single number is one die of that many sides, a number and a side count is that many
+	dice single;
+	single.add_cup_dice(3);
+	check("one number makes one die", single.get_cup_dice_count() == 1);
+	check("one number is the side count", single.cup_dice[0].sides == 3);
+	single.add_cup_dice(2, 10);
+	check("a count and a side count makes that many", single.get_cup_dice_count() == 3);
+	check("they have the sides given", single.cup_dice[1].sides == 10 && single.cup_dice[2].sides == 10);
+	single.add_cup_dice(1, 4, "d4");
+	check("a typed die can be added with the count form", single.cup_dice[3].type == "d4" && single.cup_dice[3].sides == 4);
+	single.add_cup_dice(4, "d4");
+	check("a number and a type is one die of that many sides", single.get_cup_dice_count() == 5 && single.cup_dice[4].sides == 4 && single.cup_dice[4].type == "d4");
+
 	tray.add_cup_dice(3, 8);
 	check("three d8s can be added at once", tray.get_cup_dice_count() == 4);
 	check("they all have eight sides", tray.cup_dice[3].sides == 8);
@@ -221,6 +234,17 @@ void main() {
 	check("the cup die kept its type", loaded.cup_dice[0].type == "d20");
 	check("loading a missing file is refused", !loaded.load_dice_tray("dice_selftest_missing.dat"));
 
+	// a comma in a type survives a save and load
+	dice commas;
+	commas.add_cup_dice(1, 6, "d6, bonus");
+	commas.add_cup_dice(1, 6, "plain");
+	commas.save_dice_tray("dice_selftest_commas.dat");
+	dice comma_back;
+	check("a tray with commas in a type loads", comma_back.load_dice_tray("dice_selftest_commas.dat"));
+	check("the comma in the type survived", comma_back.cup_dice[0].type == "d6, bonus");
+	check("the plain type beside it survived", comma_back.cup_dice[1].type == "plain");
+	check("the second die is still a die", comma_back.cup_dice[1].sides == 6);
+
 	// loading replaces whatever was there
 	dice replaced;
 	replaced.add_cup_dice(4, 6);
@@ -238,6 +262,53 @@ void main() {
 	check("the imported cup die has its type", imported.cup_dice[0].type == "d20");
 	check("importing a missing file is refused", !imported.import_dice_tray("dice_selftest_missing.dat"));
 
+	// the extended form carries the value and the lock
+	write_text("dice_selftest_import2.txt", "hand:8:1:6:1:d8+1\ncup:12:0:3:0:d12\n");
+	dice extended;
+	check("the extended import form loads", extended.import_dice_tray("dice_selftest_import2.txt"));
+	check("the extended form carries the value", extended.hand_dice[0].value == 6);
+	check("the extended form carries the lock", extended.hand_dice[0].locked);
+	check("the extended form carries the modifier", extended.hand_dice[0].modifier == 1);
+	check("the extended form carries the type", extended.hand_dice[0].type == "d8+1");
+	check("the extended form keeps the location", extended.get_cup_dice_count() == 1 && extended.cup_dice[0].sides == 12);
+
+	// malformed lines are skipped, the good ones still load
+	write_text("dice_selftest_junk.txt", "this is not a die\nhand:notanumber:0:1:0:x\nnonsense:6:0:1:0:x\nhand:6:0:2:0:fine\n");
+	dice tolerant;
+	check("a file with junk still imports", tolerant.import_dice_tray("dice_selftest_junk.txt"));
+	check("the junk lines made no dice", tolerant.get_hand_dice_count() == 1 && tolerant.get_cup_dice_count() == 0);
+	check("the good line came through", tolerant.hand_dice[0].value == 2 && tolerant.hand_dice[0].type == "fine");
+	write_text("dice_selftest_junkonly.txt", "not a die at all\nhand:bad:bad:bad:bad:bad\n");
+	dice hopeless;
+	check("a file of nothing but junk imports nothing", hopeless.import_dice_tray("dice_selftest_junkonly.txt") && hopeless.get_hand_dice_count() == 0 && hopeless.get_cup_dice_count() == 0);
+
+	// export and import round trip, with a locked, modified, renamed die in each list
+	dice trip;
+	trip.add_cup_dice(1, 6, "d6, bonus");
+	trip.add_cup_dice(1, 20, "d20:special");
+	trip.move_dice_to_hand(0);
+	trip.hand_dice[0].value = 5;
+	trip.hand_dice[0].modifier = 2;
+	trip.hand_dice[0].locked = true;
+	trip.cup_dice[0].value = 19;
+	trip.cup_dice[0].modifier = -1;
+	check("a tray with awkward types exports", trip.export_dice_tray("dice_selftest_trip.txt"));
+	dice back;
+	check("the exported tray imports back", back.import_dice_tray("dice_selftest_trip.txt"));
+	check("the hand die came back", back.get_hand_dice_count() == 1);
+	check("the cup die came back", back.get_cup_dice_count() == 1);
+	check("the hand die kept its sides", back.hand_dice[0].sides == 6);
+	check("the hand die kept its value", back.hand_dice[0].value == 5);
+	check("the hand die kept its modifier", back.hand_dice[0].modifier == 2);
+	check("the hand die kept its lock", back.hand_dice[0].locked);
+	check("the hand die kept the comma in its type", back.hand_dice[0].type == "d6, bonus");
+	check("the cup die kept its sides", back.cup_dice[0].sides == 20);
+	check("the cup die kept its value", back.cup_dice[0].value == 19);
+	check("the cup die kept its modifier", back.cup_dice[0].modifier == -1);
+	check("the cup die stayed unlocked", !back.cup_dice[0].locked);
+	check("the cup die kept the colon in its type", back.cup_dice[0].type == "d20:special");
+	check("the round trip kept the totals", back.get_hand_total() == 5 && back.get_cup_total() == 19);
+
 	// exporting writes a readable report
 	dice exported;
 	exported.add_cup_dice(2, 6);
@@ -247,9 +318,11 @@ void main() {
 	check("the exported file opens", report.open("dice_selftest_export.txt", "r"));
 	string text = report.read();
 	report.close();
-	check("the export names the hand section", text.find("## Hand Dice (1)") >= 0);
-	check("the export names the cup section", text.find("## Cup Dice (1)") >= 0);
+	check("the export names the hand section", text.find("# Hand dice (1)") >= 0);
+	check("the export names the cup section", text.find("# Cup dice (1)") >= 0);
 	check("the export carries the totals", text.find("Grand Total:") >= 0);
+	check("the export says what a die line is", text.find("location:sides:modifier:value:locked:type") >= 0);
+	check("the export has one die line per die", text.find("hand:") >= 0 && text.find("cup:") >= 0);
 
 	// sound: nothing without a pool, and the caller's pool otherwise
 	dice quiet;

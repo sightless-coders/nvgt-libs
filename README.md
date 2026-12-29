@@ -180,10 +180,14 @@ with rolling, modifiers, locks, sound and saving.
     `get_cup_dice_count()`. Read those last two with the brackets: they are written with the
     `property` keyword, which has no effect in this NVGT build.
   - Saving: `save_dice_tray(path)` and `load_dice_tray(path)` round trip every field of every
-    die. `export_dice_tray(path)` writes a human-readable report of the tray, and
-    `import_dice_tray(path)` reads a one-die-per-line file such as `hand:6:2:standard` or
-    `cup:20:0:d20`. An exported file is a report, not an import file; use save and load for a
-    round trip.
+    die, a type with a comma in it included. Keep semicolons out of a type, since the save file
+    uses them between dice.
+  - Exporting and importing: `export_dice_tray(path)` writes the tray as a text file and
+    `import_dice_tray(path)` reads it back into the same dice: same sides, modifier, value,
+    lock, type and list. Each die is one line of
+    `location:sides:modifier:value:locked:type`, with a readable line above it, and every line
+    starting with # is skipped on import. The older short form, `hand:6:2:standard`, still
+    imports, and a line it does not recognise is skipped rather than guessed at.
 - Sound: the tray takes a `sound_pool` in its constructor and a pack through
   `set_sound_pack` (a `pack_interface` handle in this build), and plays six sounds, named
   `dice_roll.wav`, `dice_shake.wav`, `dice_add.wav`, `dice_remove.wav`, `dice_lock.wav` and
@@ -191,9 +195,8 @@ with rolling, modifiers, locks, sound and saving.
   `remove_dice_sound`, `lock_dice_sound` or `unlock_dice_sound` at other names to change
   them. With no pool, or with a name set to "", nothing plays and everything else still works.
 
-Add dice with the count first: `add_cup_dice(1, 6)` for one d6, `add_cup_dice(3, 6)` for
-three. A bare `add_cup_dice(3)` is ambiguous between the one-die and the many-dice versions
-and does not compile.
+Adding dice: `add_cup_dice(3)` is one three-sided die, `add_cup_dice(3, 6)` is three six-sided
+dice, and `add_cup_dice(3, "d8")` is one three-sided die typed d8.
 
 It depends on the `sound_pool.nvgt` that ships with NVGT, and nothing else.
 
@@ -203,7 +206,8 @@ It depends on the `sound_pool.nvgt` that ships with NVGT, and nothing else.
 void main() {
 	sound_pool p;
 	dice tray(p);
-	tray.add_cup_dice(3, 6);
+	tray.add_cup_dice(4);      // one four-sided die
+	tray.add_cup_dice(3, 6);   // three six-sided dice
 	tray.move_dice_to_hand(0);
 	tray.lock_dice(true, 0);
 	array<int>@ rolled = tray.roll_all_dice();
@@ -213,9 +217,9 @@ void main() {
 ```
 
 `tests/dice_selftest.nvgt` checks the die, the tray, the modifiers, the locks, the save and
-load round trip, the import format, the export report and the sound names, with a pool that
-records instead of playing. It runs headless in CI with the other selftests and writes three
-small files beside itself.
+load round trip, the export and import round trip, the lines it skips and the sound names,
+with a pool that records instead of playing. It runs headless in CI with the other selftests
+and writes a few small files beside itself.
 
 ## Building
 

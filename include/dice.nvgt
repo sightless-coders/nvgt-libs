@@ -77,7 +77,7 @@ class dice {
         return true;
     }
     
-    bool add_cup_dice(int count, int sides = 6, string type = "standard") {
+    bool add_cup_dice(int count, int sides, string type = "standard") {
         for (int i = 0; i < count; i++) {
             die@ new_die = die(sides, type);
             cup_dice.insert_last(@new_die);
@@ -378,7 +378,9 @@ class dice {
             for (uint i = 0; i < hand_entries.length(); i++) {
                 array<string>@ parts = hand_entries[i].split(",");
                 if (parts.length() >= 5) {
-                    die@ new_die = die(parse_int(parts[0]), parts[4]);
+                    string die_type = parts[4];
+                    for (uint p = 5; p < parts.length(); p++) die_type += "," + parts[p];
+                    die@ new_die = die(parse_int(parts[0]), die_type);
                     new_die.value = parse_int(parts[1]);
                     new_die.modifier = parse_int(parts[2]);
                     new_die.locked = (parts[3] == "1");
@@ -394,7 +396,9 @@ class dice {
             for (uint i = 0; i < cup_entries.length(); i++) {
                 array<string>@ parts = cup_entries[i].split(",");
                 if (parts.length() >= 5) {
-                    die@ new_die = die(parse_int(parts[0]), parts[4]);
+                    string die_type = parts[4];
+                    for (uint p = 5; p < parts.length(); p++) die_type += "," + parts[p];
+                    die@ new_die = die(parse_int(parts[0]), die_type);
                     new_die.value = parse_int(parts[1]);
                     new_die.modifier = parse_int(parts[2]);
                     new_die.locked = (parts[3] == "1");
@@ -406,36 +410,46 @@ class dice {
         return true;
     }
     
-    // Export dice tray (human-readable format)
+    // Export the tray as a text file that import_dice_tray reads back into the same dice.
+    // One die per line, in the import format, with a readable line above each one.
     bool export_dice_tray(const string& filename) {
         file f;
         if (!f.open(filename, "w")) return false;
         
         f.write("# Dice Tray Export\n");
-        f.write("# Generated: " + get_TIME_STAMP() + "\n\n");
+        f.write("# Generated: " + get_TIME_STAMP() + "\n");
+        f.write("# One die per line: location:sides:modifier:value:locked:type\n");
+        f.write("# The lines starting with # are for reading; import_dice_tray skips them.\n\n");
         
-        f.write("## Hand Dice (" + hand_dice.length() + ")\n");
+        f.write("# Hand dice (" + hand_dice.length() + ")\n");
         for (uint i = 0; i < hand_dice.length(); i++) {
-            f.write("Die " + (i + 1) + ": " + hand_dice[i].to_string() + 
-                   " (Type: " + hand_dice[i].type + ")\n");
+            f.write("#   " + hand_dice[i].to_string() + ", type " + hand_dice[i].type + "\n");
+            f.write("hand:" + hand_dice[i].sides + ":" + hand_dice[i].modifier + ":" + 
+                    hand_dice[i].value + ":" + (hand_dice[i].locked ? "1" : "0") + 
+                    ":" + hand_dice[i].type + "\n");
         }
         
-        f.write("\n## Cup Dice (" + cup_dice.length() + ")\n");
+        f.write("\n# Cup dice (" + cup_dice.length() + ")\n");
         for (uint i = 0; i < cup_dice.length(); i++) {
-            f.write("Die " + (i + 1) + ": " + cup_dice[i].to_string() + 
-                   " (Type: " + cup_dice[i].type + ")\n");
+            f.write("#   " + cup_dice[i].to_string() + ", type " + cup_dice[i].type + "\n");
+            f.write("cup:" + cup_dice[i].sides + ":" + cup_dice[i].modifier + ":" + 
+                    cup_dice[i].value + ":" + (cup_dice[i].locked ? "1" : "0") + 
+                    ":" + cup_dice[i].type + "\n");
         }
         
-        f.write("\n## Summary\n");
-        f.write("Hand Total: " + get_hand_total() + "\n");
-        f.write("Cup Total: " + get_cup_total() + "\n");
-        f.write("Grand Total: " + get_total() + "\n");
+        f.write("\n# Hand Total: " + get_hand_total() + "\n");
+        f.write("# Cup Total: " + get_cup_total() + "\n");
+        f.write("# Grand Total: " + get_total() + "\n");
         
         f.close();
         return true;
     }
     
-    // Import dice tray from simple format
+    // Import a tray from a text file, one die per line. Two forms are read:
+    //   location:sides:modifier:value:locked:type   (what export_dice_tray writes; the type may
+    //                                                contain commas and colons, it runs to the end)
+    //   location:sides:modifier:type                (the older short form)
+    // Comments and lines it does not recognise are skipped.
     bool import_dice_tray(const string& filename) {
         file f;
         if (!f.open(filename, "r")) return false;
@@ -443,8 +457,6 @@ class dice {
         string content = f.read();
         f.close();
         
-        // Simple format: each line is "location:sides:modifier:type"
-        // e.g., "hand:6:0:standard" or "cup:20:2:d20"
         array<string>@ lines = content.split("\n");
         
         hand_dice.resize(0);
@@ -458,16 +470,41 @@ class dice {
             if (parts.length() < 2) continue;
             
             string location = parts[0];
+            if (location != "hand" && location != "cup") continue;
+            
             int sides = parse_int(parts[1]);
-            int modifier = parts.length() > 2 ? parse_int(parts[2]) : 0;
-            string type = parts.length() > 3 ? parts[3] : "standard";
+            if (sides < 1) continue;
+            
+            int modifier = 0;
+            int value = 1;
+            bool locked = false;
+            string type = "standard";
+            
+            if (parts.length() >= 6) {
+                modifier = parse_int(parts[2]);
+                value = parse_int(parts[3]);
+                locked = (parts[4] == "1");
+                type = parts[5];
+                for (uint p = 6; p < parts.length(); p++) type += ":" + parts[p];
+            } else if (parts.length() == 4) {
+                modifier = parse_int(parts[2]);
+                type = parts[3];
+            } else if (parts.length() == 3) {
+                modifier = parse_int(parts[2]);
+            } else {
+                continue;
+            }
+            
+            if (value < 1) value = 1;
             
             die@ new_die = die(sides, type);
             new_die.modifier = modifier;
+            new_die.value = value;
+            new_die.locked = locked;
             
             if (location == "hand") {
                 hand_dice.insert_last(@new_die);
-            } else if (location == "cup") {
+            } else {
                 cup_dice.insert_last(@new_die);
             }
         }
