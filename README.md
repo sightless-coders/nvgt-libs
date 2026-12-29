@@ -987,12 +987,11 @@ progress bar's update tone is one of those: this machine has no audio device, so
 reported as a skip rather than quietly passed. Behaviour under real keys is Ivan's own scripts' job,
 on a machine with a display.
 
-Two things worth knowing that are not bugs:
-
-- `get_selections()` on a list box is declared as a property but only compiles when it is called
-  with parentheses in this build.
-- His documentation names the shortcut parser `nv_parse_shortcut` in the page title and the file
-  name; the function itself is `parse_nv_shortcut`.
+Things worth knowing, kept in `docs/nv_form/NOTES.md` with the reasons: `get_selections()` on a list
+box is declared as a property but only compiles when it is called with parentheses in this build; the
+documentation page for the shortcut parser was named and titled `nv_parse_shortcut` when the function
+is `parse_nv_shortcut` (the page has been renamed and its title corrected); a window has to exist
+before a control can be added; and the progress bar's update tone needs an audio device.
 
 Nothing in the library was changed. The only edit to his files is the include path at the top of his
 six scripts, which moved from `tests/` to `examples/nv_form/` and now points at

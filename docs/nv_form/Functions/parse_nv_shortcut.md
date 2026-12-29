@@ -1,4 +1,4 @@
-# nv_parse_shortcut
+# parse_nv_shortcut
 Parses a shortcut from value.
 
 `nv_shortcut@ parse_nv_shortcut(const string &in value);`
