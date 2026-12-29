@@ -36,7 +36,8 @@ LICENSE) with the credits above kept intact.
 ```
 include/            one .nvgt per CAEpy .py module, plus achievement, audioutils, cards,
                     collider,
-                    dice, dlg_seens, door, downloader, events_and_parcers, grid_cursor, hip,
+                    dice, dlg_seens, door, downloader, dynamic_menu_pro, events_and_parcers,
+                    grid_cursor, hip,
                     joystick_helpers,
                     game_map, game_object, hazard, map, music_system, platform_map, scoreboard,
                     wall_tones,
@@ -358,6 +359,71 @@ between them, and the whole status mapping. It cannot cover a real download, the
 or the beeps: a real download needs a network and a server, and creating a sound needs an audio
 device. The http class is never given a URL in the test, which is why the status mapping is a
 pure function.
+
+## dynamic_menu_pro
+
+The speech menu that BGT audio games pass around: `m_pro.nvgt`, version 2.8, a class called
+`dynamic_menu_pro`. It travels inside the games that use it, one copy per game, each one slightly
+different. The file names no author, so none is credited here; it is the BGT era's community work.
+
+What it is: a list of items, arrow keys, letters and numbers to move around it, speech and optional
+click, edge, wrap and enter sounds, optional menu music, and a callback per item. A game builds the
+list, sets a few flags, and calls `run_extended()`.
+
+**One speech call instead of five.** The original kept five screen reader objects and picked one at
+runtime. NVGT has a single `screen_reader_speak(text, interrupt)` that goes wherever the player's
+reader is, so the index machinery is gone rather than renamed. `speech_output` keeps its meaning for
+callers: `0` is the synthesiser, anything above `0` is the screen reader, and one code path sits
+under both.
+
+**The fade is something the menu ticks.** The original faded music by sleeping inside the fade, so a
+menu could freeze while it faded. `menu_fade` steps one volume change per loop pass, and `update()`
+returns false once it is done.
+
+**Music is made when it is first added.** Constructing a `sound` aborts the process on a machine with
+no audio device, and the original made one as a class member, so a menu could not even be created
+there. `music` is now created in `add_music()`. That is what lets the selftest below exist.
+
+**The bugs that were fixed**, all marked in the source:
+
+- Three sound guards were inverted: `if(can_play(x)) return;` meant a sound played only when it was
+  missing. A sound now plays when it has a name *and* the file is there.
+- `convert_to_pan` divided by `length - 1`, so a one item menu divided by zero, and a `try`/`catch`
+  around the call hid it. One item now sits in the middle of the range, and the first of many is the
+  low end, which is what a pan spread is for.
+- `add_item_extended` took `filename[0]` as the item's key, which indexes an empty string when the
+  item has no filename. The letter now comes from the item's text, lowercased, and is empty when
+  there is no text.
+- `speak_position_information` was ignored on the screen reader path: both branches of that `if`
+  spoke the same thing. It is honoured now.
+- The intro's guard was inverted (`if(start_position < 1 && auto_speak_first)` returned an error), so
+  asking to speak the first item with the default start position always failed.
+- `reset(true)` left flags behind: `enter_sound` and `wrap_sound` were never cleared, and neither
+  were `enable_numbers`, `enable_side_scrolling` and `enable_multi_letter_navigation`. A second menu
+  inherited the first one's.
+
+The public surface is the original's, with `get_item_letter(item)` added because the selftest needs
+to read what first letter navigation will match, and because a game announcing a key needs it too.
+
+```nvgt
+#include "dynamic_menu_pro.nvgt"
+
+dynamic_menu_pro menu;
+menu.add_item_tts("Start game");
+menu.add_item_tts("Options");
+menu.add_item_tts("Quit");
+menu.enable_first_letter_navigation = true;
+menu.wrap = true;
+int choice = menu.run_extended("Main menu", true, 1, true);
+```
+
+`tests/dynamic_menu_pro_selftest.nvgt` runs 41 checks and needs no window, no key press and no audio
+device: the item list and its names, the letter from a filename, from text, from a given key and
+from no text at all, `reset(true)` clearing the sounds and the three flags it used to leave, a
+partial reset keeping the settings, the pan mapping at one item and at five, the sound guard on an
+empty name, a missing file and a file that is there, an inert fader, and the speech mode and hook
+setters. What it cannot check is the menu loop itself, which needs keys, and any actual speech or
+sound, which needs a device.
 
 ## events_and_parcers
 

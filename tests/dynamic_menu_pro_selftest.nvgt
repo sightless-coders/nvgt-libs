@@ -1,0 +1,116 @@
+/*
+dynamic_menu_pro.nvgt selftest. Compile and run:
+  nvgt -I include tests/dynamic_menu_pro_selftest.nvgt
+
+What can be checked without a keyboard, a window or an audio device: the item list, the letters, the
+reset, the pan mapping, the sound guards and the fader's inert paths. The menu loop itself needs keys
+and is not driven here; the demo beside it does that.
+*/
+#include "dynamic_menu_pro.nvgt"
+
+int passed = 0;
+int failed = 0;
+
+void check(const string &in what, bool ok) {
+	if(ok) {
+		passed++;
+		print("PASS " + what);
+	} else {
+		failed++;
+		print("FAIL " + what);
+	}
+}
+
+void main() {
+	// Creating a menu must not need an audio device.
+	dynamic_menu_pro menu;
+	check("a menu can be created with no audio device", !menu.is_running());
+
+	// items
+	check("an empty menu has nothing in it", menu.get_item_count() == 0);
+	int first = menu.add_item("sounds/click.ogg", "click");
+	check("add_item returns a 1-based position", first == 1);
+	menu.add_item("sounds/open.ogg", "open");
+	menu.add_item_tts("Quit the game");
+	check("three items", menu.get_item_count() == 3);
+	check("the name comes back", menu.get_item_name(2) == "open");
+	check("a position that is not there has no name", menu.get_item_name(4) == "");
+	check("and neither does zero", menu.get_item_name(0) == "");
+
+	// letters: from the text, lowercased, and no crash on an empty name (the original indexed an
+	// empty string here)
+	dynamic_menu_pro letters;
+	letters.add_item("Apple.ogg");
+	letters.add_item_tts("Banana");
+	letters.add_item_tts("");
+	letters.add_item_tts("Cherry", "", "c");
+	check("the letter comes from the filename", letters.get_item_letter(1) == "a");
+	check("and from the text of a spoken item", letters.get_item_letter(2) == "b");
+	check("an item with no text has no letter, and does not crash", letters.get_item_letter(3) == "");
+	check("a given key wins over the text", letters.get_item_letter(4) == "c");
+
+	// reset
+	dynamic_menu_pro settings;
+	settings.enable_numbers = true;
+	settings.enable_side_scrolling = true;
+	settings.enable_multi_letter_navigation = true;
+	settings.enter_sound = "enter.ogg";
+	settings.wrap_sound = "wrap.ogg";
+	settings.click_sound = "click.ogg";
+	settings.menumus_volume = -20;
+	settings.add_item_tts("one");
+	settings.reset(true);
+	check("reset empties the items", settings.get_item_count() == 0);
+	check("reset clears the enter sound", settings.enter_sound == "");
+	check("reset clears the wrap sound", settings.wrap_sound == "");
+	check("reset clears the click sound", settings.click_sound == "");
+	check("reset clears number jumping", !settings.enable_numbers);
+	check("reset clears side scrolling", !settings.enable_side_scrolling);
+	check("reset clears multi letter navigation", !settings.enable_multi_letter_navigation);
+	check("reset clears the music volume", settings.menumus_volume == 0);
+	settings.wrap = false;
+	settings.reset(false);
+	check("a partial reset keeps the settings", !settings.wrap);
+	check("but still empties the items", settings.get_item_count() == 0);
+
+	// the pan mapping, including the one-item case that used to divide by zero
+	check("one item sits in the middle of the range", convert_to_pan(1, 1, -25, 25) == 0);
+	check("no items sits in the middle too", convert_to_pan(0, 0, -25, 25) == 0);
+	check("the first of five is at the low end", convert_to_pan(5, 1, -25, 25) == -25);
+	check("the last of five is at the high end", convert_to_pan(5, 5, -25, 25) == 25);
+	check("the middle of five is centred", convert_to_pan(5, 3, -25, 25) == 0);
+
+	// the sound guards: a name and a file, not one or the other
+	dynamic_menu_pro sounds;
+	check("an empty sound name is not played", !sounds.can_play(""));
+	check("a name with no file is not played", !sounds.can_play("sounds/not_here_at_all.ogg"));
+	check("a name with a file is played", sounds.can_play(SCRIPT_CURRENT_FILE));
+
+	// the fader
+	menu_fade fade;
+	check("a fader starts inert", !fade.update());
+	fade.start(null, -50, 1, 50);
+	check("a fader on no sound stays inert", !fade.update());
+	fade.finish();
+	check("finishing an inert fader is safe", !fade.update());
+
+	// the fader does move a real sound's volume one step at a time when it has one, which needs an
+	// audio device, so that is not checked here.
+
+	// speech mode and the hooks
+	dynamic_menu_pro hooks;
+	check("speech mode 0 is the synthesiser", hooks.set_speech_mode(0));
+	check("speech mode 3 is accepted", hooks.set_speech_mode(3));
+	check("a negative speech mode is refused", !hooks.set_speech_mode(-1));
+	check("a sound object can be set before running", hooks.set_sound_object(null));
+	check("so can a tts object", hooks.set_tts_object(null));
+	check("and a callback", hooks.set_callback(null, ""));
+	check("there is either a screen reader or there is not", hooks.active_sr() <= 1);
+
+	// the two hooks a game replaces
+	check("translate passes text through", translate("Some text") == "Some text");
+	check("fn passes a filename through", fn("sounds/x.ogg") == "sounds/x.ogg");
+
+	print(passed + " checks passed, " + failed + " failed.");
+	if(failed == 0) print("ALL CHECKS PASSED");
+}

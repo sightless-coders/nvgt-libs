@@ -1,0 +1,721 @@
+/* dynamic_menu_pro.nvgt - the menu library that shipped inside a hundred of these games.
+ *
+ * The original was called "M Pro", version 2.8, with no author line anywhere. The same class appears
+ * in the recovered sources as class_dynamic_menu_pro, so it was widely copied; that is why this is a
+ * module rather than a per-game port, and why the public surface is kept as close to the original as
+ * it can be while the bugs come out.
+ *
+ * What it is: a menu of sound files or spoken text, driven from the keyboard, with click, edge, wrap,
+ * open and enter sounds, optional menu music with a fade, first-letter and multi-letter navigation,
+ * number jumping, home and end, a per-item callback, and a choice between the screen reader and the
+ * speech synthesiser.
+ *
+ * Speech: the original could pick one of five screen readers by index, with `screen_reader_is_running`,
+ * `screen_reader_speak(index, text)` and `screen_reader_speak_interrupt(index, text)`. NVGT has one
+ * screen reader path and one synthesiser, so that machinery is not renamed, it is gone. `speech_output`
+ * keeps its meaning as a choice between the two: 0 speaks through the synthesiser (`speak()` from
+ * speech.nvgt), anything above 0 speaks through the screen reader (`screen_reader_speak`). `force_sapi`
+ * still forces the synthesiser, through a tts_voice you can supply.
+ *
+ * The fade no longer blocks. The original walked a sound one decibel at a time with `wait(delay)`
+ * between steps, so fading the menu music from 0 to -50 dB at 50 ms froze the menu for two and a half
+ * seconds. `fade()` now starts a fade on a `menu_fade` that the menu ticks in its own loop, so the
+ * caller gets the same one-line call and the menu keeps running. `fade_music()` fades the music out and
+ * stops it when the fade finishes.
+ *
+ * Bugs fixed, all of which changed behaviour:
+ *   - the three sound guards were inverted: `if (click_sound != "" or !file_exists(click_sound))` plays
+ *     an empty name or a missing file, and never skips. They are `and` now.
+ *   - convert_to_pan() divided by length - 1, so a one-item menu divided by zero, and the try/catch
+ *     around it hid that. A single item now sits in the middle of the range.
+ *   - add_item_extended() took filename[0] as the default key, which indexes an empty string when the
+ *     item has no filename. The letter now comes from the item's text, lowercased, and is "" when
+ *     there is no text.
+ *   - speak_position_information was ignored on the screen reader path: both branches of that if spoke
+ *     the same thing.
+ *   - the intro's guard was inverted: `if(start_position < 1 && auto_speak_first)` returned an error,
+ *     so asking to speak the first item with the default start position always failed.
+ *   - reset(true) left flags behind: enter_sound and wrap_sound were never cleared, and neither were
+ *     enable_numbers, enable_side_scrolling or enable_multi_letter_navigation. A second menu inherited
+ *     the first one's sounds and modes.
+ *
+ * Kept as it was: item positions are 1-based and 0 means "nothing focused", escape returns 0, a
+ * callback returning non-zero ends the menu with that value, wrap and the edge sounds behave as they
+ * did, and the number keys are shift+1 to shift+0 for items 1 to 10, then shift with minus, equals and
+ * backspace for 11 to 13, then shift held down with the digits for 14 upwards.
+ */
+
+#include "sound_pool.nvgt"
+#include "speech.nvgt"
+
+class dynamic_menu_item {
+	string option;
+	bool is_filename;
+	bool activate;
+	string name;
+	string letter;
+	dynamic_menu_item() {
+		option = "";
+		is_filename = true;
+		name = "";
+		activate = false;
+	}
+}
+
+/* A volume fade that is stepped by the caller instead of blocking the thread it was called on. */
+class menu_fade {
+	sound@ handle;
+	double target = 0;
+	double step_size = 1;
+	int step_time = 50;
+	bool stop_when_done = false;
+	bool active = false;
+	timer clock;
+
+	void start(sound@ h, double final_volume, double step = 1, int ms = 50, bool stop_after = false) {
+		@this.handle = @h;
+		this.target = final_volume;
+		this.step_size = (step <= 0 ? 1 : step);
+		this.step_time = (ms < 0 ? 0 : ms);
+		this.stop_when_done = stop_after;
+		this.active = (@h != null && h.active);
+		this.clock.restart();
+	}
+
+	// One step if enough time has passed. Returns true while there is still fading to do.
+	bool update() {
+		if(!active) return false;
+		if(@handle == null || !handle.active) {
+			this.finish();
+			return false;
+		}
+		if(clock.elapsed < uint(step_time)) return true;
+		clock.restart();
+		double v = handle.volume;
+		if(v > target) {
+			v -= step_size;
+			if(v < target) v = target;
+		} else if(v < target) {
+			v += step_size;
+			if(v > target) v = target;
+		}
+		handle.volume = v;
+		if(v == target) {
+			this.finish();
+			return false;
+		}
+		return true;
+	}
+
+	void finish() {
+		if(active && stop_when_done && @handle != null) handle.stop();
+		active = false;
+	}
+}
+
+class dynamic_menu_pro {
+	// ---- settings, all of them from the original ----
+	bool letters_autospeak = true;
+	bool letters_autoactivate = false;
+	bool speak_letter = false;
+	bool enable_first_letter_navigation = false;
+	bool enable_multi_letter_navigation = false;
+	bool click_at_edge = false;
+	bool repeat_items_at_edges = false;
+	bool enable_numbers = false;
+	bool enable_space = false;
+	bool enable_enter = true;
+	bool speak_position_information = false;
+	bool enable_side_scrolling = false;
+	bool wrap = true;
+	bool allow_escape = true;
+	bool force_sapi = false;
+	bool enable_home_and_end = false;
+	bool enable_up_and_down = false;
+	bool enable_left_and_right = false;
+	int speech_output = 0;
+	int volkeyup = KEY_PAGEUP;
+	int volkeydown = KEY_PAGEDOWN;
+	int volkeycheck = KEY_V;
+	int voltime = 50;
+	int menumus_volume = 0;
+	string open_sound;
+	string click_sound;
+	string edge_sound;
+	string wrap_sound;
+	string enter_sound;
+
+	// ---- state ----
+	sound_pool spool;
+	// Made when music is first added, so that creating a menu does not need an audio device: on a
+	// machine without one, constructing a sound aborts the process, and a menu object that cannot be
+	// created cannot be tested or used headless.
+	sound@ music = null;
+	bool music_added = false;
+	timer multinav_timer;
+	timer voltimer;
+	menu_fade music_fade;
+
+	private tts_voice@ tts_handle;
+	private sound@ sound_handle;
+	private menu_callback@ callback_handle;
+	private string callback_data;
+	private bool running;
+	private int menu_position;
+	private dynamic_menu_item[] item_list;
+	private string multichar;
+	private timer multichar_timer;
+
+	dynamic_menu_pro() {
+		running = false;
+		reset(true);
+	}
+
+	// ---- speech -------------------------------------------------------------------------------
+
+	// The engine has one screen reader path and one synthesiser. 0 is the synthesiser, anything above
+	// is the screen reader.
+	void say(const string &in text, bool interrupt = true) {
+		if(speech_output > 0) {
+			screen_reader_speak(text, interrupt);
+			return;
+		}
+		if(force_sapi) {
+			if(@tts_handle != null) tts_handle.speak_interrupt(text);
+			else speak(text, interrupt);
+			return;
+		}
+		speak(text, interrupt);
+	}
+
+	// What the original asked with screen_reader_is_running(index): is there a screen reader at all.
+	// It returns 0 or 1 now, since there is only one to find.
+	uint8 active_sr() {
+		return screen_reader_has_speech() ? 1 : 0;
+	}
+
+	bool set_speech_mode(int speech_output) {
+		if(speech_output < 0) return false;
+		this.speech_output = speech_output;
+		return true;
+	}
+
+	bool set_tts_object(tts_voice@ handle) {
+		if(running) return false;
+		@tts_handle = @handle;
+		return true;
+	}
+
+	bool set_sound_object(sound@ handle) {
+		if(running) return false;
+		@sound_handle = @handle;
+		return true;
+	}
+
+	bool set_callback(menu_callback@ callback, const string &in user_data) {
+		if(running) return false;
+		@callback_handle = @callback;
+		callback_data = user_data;
+		return true;
+	}
+
+	// ---- items --------------------------------------------------------------------------------
+
+	int add_item(const string &in filename, const string &in name = "", const string &in key = "", bool act = true) {
+		return add_item_extended(filename, true, name, key, act);
+	}
+
+	int add_item_tts(const string &in text, const string &in name = "", const string &in key = "", bool act = true) {
+		return add_item_extended(text, false, name, key, act);
+	}
+
+	int add_item_extended(const string &in filename, bool is_filename, const string &in name = "", const string &in key = "", bool act = true) {
+		if(running) return -1;
+		int new_index = item_list.length();
+		item_list.resize(new_index + 1);
+		item_list[new_index].option = filename;
+		item_list[new_index].is_filename = is_filename;
+		item_list[new_index].name = name;
+		item_list[new_index].activate = act;
+		// The original took filename[0], which is out of bounds on an empty name. The letter comes from
+		// the item's own text instead, which is what a player types to reach it.
+		string source = (filename.is_empty() ? name : filename);
+		item_list[new_index].letter = (key.is_empty() ? lower_of(left_of(source, 1)) : lower_of(key));
+		return new_index + 1;
+	}
+
+	int get_item_count() {
+		return item_list.length();
+	}
+
+	string get_item_name(int item) {
+		if(item < 1 || item > item_list.length()) return "";
+		return item_list[item - 1].name;
+	}
+
+	// The letter a player types to reach an item, which is what first-letter navigation matches.
+	string get_item_letter(int item) {
+		if(item < 1 || item > item_list.length()) return "";
+		return item_list[item - 1].letter;
+	}
+
+	int get_position() {
+		if(!running) return -1;
+		return menu_position;
+	}
+
+	bool is_running() {
+		return running;
+	}
+
+	// ---- music --------------------------------------------------------------------------------
+
+	void add_music(const string &in musicpath) {
+		if(@music == null) @music = sound();
+		if(music.playing) return;
+		if(!music.load(fn(musicpath))) {
+				alert("Warning", "Failed to add the menu music. This does not affect the game, but the menu will be silent.");
+			return;
+		}
+		music.set_volume(menumus_volume);
+		music_added = true;
+	}
+
+	void play_music() {
+		if(@music == null) return;
+		music.set_volume(menumus_volume);
+		if(!music.playing) music.play_looped();
+	}
+
+	void stop_music() {
+		music_fade.active = false;
+		if(@music != null) music.stop();
+	}
+
+	// Fades the music out and stops it when the fade reaches the bottom. It returns at once; the menu
+	// loop steps the fade.
+	void fade_music(int value1) {
+		if(@music == null) return;
+		if(!music.playing) {
+			music.stop();
+			return;
+		}
+		music_fade.start(music, -50, 1, value1, true);
+	}
+
+	// The original's free fade, kept with its name and its parameters, but it starts a fade instead of
+	// running one: the sound it was handed is the one this menu fades, and the loop steps it.
+	void fade(sound@ handle, double final_volume = -50, double delay = 25) {
+		music_fade.start(handle, final_volume, 1, int(delay), false);
+	}
+
+	void set_volume_keys(int key1, int key2, int key3) {
+		volkeyup = key1;
+		volkeydown = key2;
+		volkeycheck = key3;
+	}
+
+	// ---- sounds -------------------------------------------------------------------------------
+
+	// The original tested `!= "" or !file_exists`, which plays an empty name or a missing file and
+	// never skips. It has to be both: a name, and a file that is there.
+	bool can_play(const string &in filename) {
+		return !filename.is_empty() && file_exists(filename);
+	}
+
+	void play_click_sound() {
+		if(!can_play(click_sound)) return;
+		if(enable_side_scrolling) spool.play_stationary_extended(click_sound, false, 0, convert_to_pan(get_item_count(), menu_position, -25, 25), 0, 100, false);
+		else spool.play_stationary(click_sound, false);
+	}
+
+	void play_edge_sound() {
+		if(!can_play(edge_sound)) return;
+		if(enable_side_scrolling) spool.play_stationary_extended(edge_sound, false, 0, convert_to_pan(get_item_count(), menu_position, -25, 25), 0, 100, false);
+		else spool.play_stationary(edge_sound, false);
+	}
+
+	void play_enter_sound() {
+		if(!can_play(enter_sound)) return;
+		if(enable_side_scrolling) spool.play_stationary_extended(enter_sound, false, 0, convert_to_pan(get_item_count(), menu_position, -25, 25), 0, 100, false);
+		else spool.play_stationary(enter_sound, false);
+	}
+
+	void play_wrap_sound() {
+		if(!can_play(wrap_sound)) return;
+		spool.play_stationary(wrap_sound, false);
+	}
+
+	// ---- reset --------------------------------------------------------------------------------
+
+	bool reset(bool completely) {
+		running = false;
+		item_list.resize(0);
+		menu_position = 0;
+		multichar = "";
+		music_fade.active = false;
+		if(!completely) return true;
+		letters_autospeak = true;
+		letters_autoactivate = false;
+		speak_letter = false;
+		enable_first_letter_navigation = false;
+		enable_multi_letter_navigation = false;
+		click_at_edge = false;
+		repeat_items_at_edges = false;
+		enable_numbers = false;
+		enable_space = false;
+		enable_enter = true;
+		speak_position_information = false;
+		enable_side_scrolling = false;
+		wrap = true;
+		allow_escape = true;
+		force_sapi = false;
+		enable_home_and_end = false;
+		enable_up_and_down = false;
+		enable_left_and_right = false;
+		open_sound = "";
+		click_sound = "";
+		edge_sound = "";
+		wrap_sound = "";
+		enter_sound = "";
+		speech_output = 0;
+		menumus_volume = 0;
+		volkeyup = KEY_PAGEUP;
+		volkeydown = KEY_PAGEDOWN;
+		volkeycheck = KEY_V;
+		voltime = 50;
+		music_added = false;
+		if(@music != null) music.stop();
+		@tts_handle = null;
+		@sound_handle = null;
+		@callback_handle = null;
+		callback_data = "";
+		return true;
+	}
+
+	// ---- the menu -----------------------------------------------------------------------------
+
+	int run(const string &in intro, bool is_intro_tts) {
+		return run_extended(intro, is_intro_tts, 0, false);
+	}
+
+	int run_extended(const string &in intro, bool is_intro_tts, int start_position, bool auto_speak_first) {
+		if(running) return -1;
+		int item_count = item_list.length();
+		if(item_count == 0) return -1;
+		if(start_position > item_count) return -1;
+		menu_position = start_position;
+		// The original returned an error here, so asking to speak the first item with the default start
+		// position always failed. It now means what it says: start at the first item.
+		if(menu_position < 1 && auto_speak_first) menu_position = 1;
+		bool initial = auto_speak_first;
+		bool speak_item = false;
+
+		sound@ internal_sound;
+		if(@sound_handle == null) {
+			sound temp_sound;
+			@internal_sound = temp_sound;
+		} else @internal_sound = sound_handle;
+
+		// The intro: a sound file, or speech.
+		if(!intro.is_empty()) {
+			if(is_intro_tts) {
+				say(intro, true);
+			} else {
+				if(!internal_sound.load(fn(intro), @spool.pack_file)) return -1;
+				internal_sound.play();
+			}
+		}
+
+		if(@music != null) music.set_volume(menumus_volume);
+		if(music_added && @music != null && !music.playing) music.play_looped();
+		if(can_play(open_sound)) spool.play_stationary(open_sound, false);
+		running = true;
+		multichar_timer.restart();
+		voltimer.restart();
+
+		while(true) {
+			// housekeeping: the fade and the multi-letter buffer
+			music_fade.update();
+			if(multichar_timer.elapsed > 1000 && !multichar.is_empty()) multichar = "";
+
+			// the caller's callback
+			if(@callback_handle != null) {
+				int callback_result = callback_handle(this, callback_data);
+				if(callback_result != 0) {
+					running = false;
+					return callback_result;
+				}
+			}
+
+			// letter navigation, single and multi
+			if(enable_first_letter_navigation || enable_multi_letter_navigation) {
+				string typed = get_characters();
+				if(!typed.is_empty() && !is_digits(typed)) {
+					string lower = lower_of(typed);
+					if(enable_multi_letter_navigation) {
+						if(multichar.is_empty() || multichar_timer.elapsed > 1000) multichar = lower;
+						else multichar += lower;
+						multichar_timer.restart();
+					}
+					string needle = (enable_multi_letter_navigation ? multichar : lower);
+					int hit = find_letter(needle, menu_position);
+					if(hit == 0) hit = find_letter(needle, 1);
+					if(hit != 0) {
+						menu_position = hit;
+						play_click_sound();
+						if(letters_autospeak) speak_item = true;
+						if(letters_autoactivate) {
+							play_enter_sound();
+							running = false;
+							return menu_position;
+						}
+						continue;
+					}
+				}
+			}
+
+			// speak the focused item when something moved the focus
+			if(speak_item) {
+				speak_focused_item(internal_sound);
+				speak_item = false;
+			}
+
+			// the intro's own finish, when it was asked to speak the first item
+			if(initial) {
+				bool finished = true;
+				if(!is_intro_tts) finished = !internal_sound.playing;
+				if(finished) {
+					initial = false;
+					if(menu_position > 0 && item_list[menu_position - 1].is_filename) {
+						speak_item = true;
+						continue;
+					}
+					if(menu_position > 0) {
+						say(item_list[menu_position - 1].option, true);
+						continue;
+					}
+				}
+			}
+
+			// number jumping
+			if(enable_numbers) {
+				int target = number_key_target();
+				if(target > 0 && target <= item_count) {
+					menu_position = target;
+					play_click_sound();
+					speak_item = true;
+					continue;
+				}
+			}
+
+			// enter and space
+			if((enable_enter && key_pressed(KEY_RETURN)) || (enable_space && key_pressed(KEY_SPACE))) {
+				if(menu_position != 0) {
+					play_enter_sound();
+					if(item_list[menu_position - 1].activate) {
+						running = false;
+						return menu_position;
+					}
+				}
+			}
+
+			// escape
+			if(allow_escape && key_pressed(KEY_ESCAPE)) {
+				running = false;
+				return 0;
+			}
+
+			// music volume
+			if(key_pressed(volkeycheck) && music_added) say("music volume: " + (@music != null ? music.volume : menumus_volume), true);
+			if(key_down(volkeydown) && voltimer.elapsed >= uint(voltime) && menumus_volume > -70) {
+				menumus_volume -= 2;
+				if(@music != null) music.set_volume(menumus_volume);
+				voltimer.restart();
+			}
+			if(key_down(volkeyup) && voltimer.elapsed >= uint(voltime) && menumus_volume < 0) {
+				menumus_volume += 2;
+				if(@music != null) music.set_volume(menumus_volume);
+				voltimer.restart();
+			}
+
+			// home and end
+			if(enable_home_and_end) {
+				if(key_pressed(KEY_HOME)) {
+					initial = false;
+					menu_position = 1;
+					play_click_sound();
+					speak_item = true;
+					continue;
+				}
+				if(key_pressed(KEY_END)) {
+					initial = false;
+					menu_position = item_count;
+					play_click_sound();
+					speak_item = true;
+					continue;
+				}
+			}
+
+			// up and down, left and right
+			bool up = (enable_up_and_down && key_repeating(KEY_UP)) || (enable_left_and_right && key_repeating(KEY_LEFT));
+			bool down = (enable_up_and_down && key_repeating(KEY_DOWN)) || (enable_left_and_right && key_repeating(KEY_RIGHT));
+			if(up) {
+				initial = false;
+				if(menu_position == 0) {
+					menu_position = item_count;
+					play_click_sound();
+					speak_item = true;
+					continue;
+				}
+				if(menu_position == 1) {
+					if(wrap) {
+						menu_position = item_count;
+						play_wrap_sound();
+						play_click_sound();
+						speak_item = true;
+						continue;
+					}
+					if(click_at_edge) play_click_sound();
+					if(repeat_items_at_edges) speak_item = true;
+					play_edge_sound();
+					continue;
+				}
+				menu_position -= 1;
+				play_click_sound();
+				speak_item = true;
+				continue;
+			}
+			if(down) {
+				initial = false;
+				if(menu_position == 0) {
+					menu_position = 1;
+					play_click_sound();
+					speak_item = true;
+					continue;
+				}
+				if(menu_position == item_count) {
+					if(wrap) {
+						menu_position = 1;
+						play_wrap_sound();
+						play_click_sound();
+						speak_item = true;
+						continue;
+					}
+					if(click_at_edge) play_click_sound();
+					if(repeat_items_at_edges) speak_item = true;
+					play_edge_sound();
+					continue;
+				}
+				menu_position += 1;
+				play_click_sound();
+				speak_item = true;
+				continue;
+			}
+
+			wait(3);
+		}
+		running = false;
+		return -1;
+	}
+
+	// ---- helpers ------------------------------------------------------------------------------
+
+	private void speak_focused_item(sound@ internal_sound) {
+		if(menu_position < 1 || menu_position > item_list.length()) return;
+		dynamic_menu_item@ it = item_list[menu_position - 1];
+		string secondary = (speak_letter && !it.letter.is_empty() ? " " + it.letter : "");
+		if(it.is_filename) {
+			if(@internal_sound == null) return;
+			if(!internal_sound.load(fn(it.option), @spool.pack_file)) return;
+			internal_sound.play();
+			return;
+		}
+		string text = it.option + secondary;
+		if(speak_position_information) text += ". " + menu_position + " of " + get_item_count();
+		say(text, true);
+	}
+
+	// The first item at or after `from` whose text starts with `needle`, searching forward and then
+	// wrapping once, which is what the original's two loops did.
+	private int find_letter(const string &in needle, int from) {
+		if(needle.is_empty()) return 0;
+		int count = item_list.length();
+		for(int i = from; i <= count; i++) {
+			if(i < 1) continue;
+			if(left_of(lower_of(translate(item_list[i - 1].option)), needle.length()) == needle) return i;
+		}
+		for(int i = 1; i < from; i++) {
+			if(left_of(lower_of(translate(item_list[i - 1].option)), needle.length()) == needle) return i;
+		}
+		return 0;
+	}
+
+	// Shift with the digit row picks items 1 to 13, shift held down picks 14 upwards, as before.
+	private int number_key_target() {
+		int base = 0;
+		bool held = key_down(KEY_RSHIFT) || key_down(KEY_LSHIFT);
+		bool fresh = key_up(KEY_RSHIFT) || key_up(KEY_LSHIFT);
+		int digit = 0;
+		if(key_pressed(KEY_1)) digit = 1;
+		else if(key_pressed(KEY_2)) digit = 2;
+		else if(key_pressed(KEY_3)) digit = 3;
+		else if(key_pressed(KEY_4)) digit = 4;
+		else if(key_pressed(KEY_5)) digit = 5;
+		else if(key_pressed(KEY_6)) digit = 6;
+		else if(key_pressed(KEY_7)) digit = 7;
+		else if(key_pressed(KEY_8)) digit = 8;
+		else if(key_pressed(KEY_9)) digit = 9;
+		else if(key_pressed(KEY_0)) digit = 10;
+		else if(key_pressed(KEY_MINUS)) digit = 11;
+		else if(key_pressed(KEY_EQUALS)) digit = 12;
+		else if(key_pressed(KEY_BACK)) digit = 13;
+		if(digit == 0) return 0;
+		if(fresh) return digit;
+		if(held) return digit + 13;
+		return 0;
+	}
+}
+
+funcdef int menu_callback(dynamic_menu_pro@, string);
+
+// The original rebuilt the coordinate line to read a tile; here it is a plain range mapping, and a
+// single item sits in the middle of the range instead of dividing by zero.
+double convert_to_pan(double length, double index, double range1, double range2) {
+	if(length <= 1) return (range1 + range2) / 2;
+	// index is a menu position, so it counts from 1: the first item is the low end of the range.
+	double percent = (index - 1) / (length - 1);
+	if(percent < 0) percent = 0;
+	if(percent > 1) percent = 1;
+	return range1 + (range2 - range1) * percent;
+}
+
+// The three string helpers the original took from BGT, which NVGT spells differently.
+string lower_of(const string &in text) {
+	return text.lower();
+}
+
+string left_of(const string &in text, uint count) {
+	if(count == 0) return "";
+	if(count >= text.length()) return text;
+	return text.substr(0, count);
+}
+
+bool is_digits(const string &in text) {
+	if(text.is_empty()) return false;
+	for(uint i = 0; i < text.length(); i++) {
+		string c = text.substr(i, 1);
+		if(c < "0" || c > "9") return false;
+	}
+	return true;
+}
+
+// Left as they were: hooks a game can replace to translate item text, or to map a sound name to
+// somewhere else. Both return their argument.
+const string translate(const string &in text) {
+	return text;
+}
+
+const string fn(const string &in file) {
+	return file;
+}

@@ -250,6 +250,14 @@ jobs:
           "$NVGT" -I include tests/audioutils_selftest.nvgt 2>&1 | tee /tmp/audioutils.log
           { echo '## Audio utilities selftest'; echo; echo '```'; tail -2 /tmp/audioutils.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run the dynamic menu selftest
+        env:
+          NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
+        run: |
+          set -o pipefail
+          "$NVGT" -I include tests/dynamic_menu_pro_selftest.nvgt 2>&1 | tee /tmp/dynmenu.log
+          { echo '## Dynamic menu selftest'; echo; echo '```'; tail -2 /tmp/dynmenu.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Run the legacy sound plugin selftest
         env:
           NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
