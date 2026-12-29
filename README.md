@@ -36,7 +36,7 @@ LICENSE) with the credits above kept intact.
 ```
 include/            one .nvgt per CAEpy .py module, plus cards, collider, dice, door,
                     game_object, hazard, map, music_system, scoreboard, wall_tones,
-                    weapons and game_skeleton
+                    weapons, weapons_simple and game_skeleton
 examples/sound_maze/ a small playable game built on the framework
 examples/game_skeleton/ the skeleton game, with its sounds
 tests/              headless checks, one selftest per library
@@ -744,6 +744,10 @@ not a heard tone.
 
 ## weapons
 
+**The full weapon module. `weapons_simple.nvgt` is the light one, and the two are
+alternatives: both declare `weapon`, `weapon_type` and `weapon_manager`, so a game includes one
+or the other and never both. Including both does not compile.**
+
 Weapons and bullets: a weapon with a name, type, damage, range, ammo, jamming, reload time and
 shot delay, and a bullet that flies from one point towards another, hits something, or runs out
 of range.
@@ -801,6 +805,59 @@ wrong type, zero and negative amounts, melee), jamming at 0, 50 and 100 percent,
 blocks shooting, that clearing it restores shooting, that a jammed shot uses no ammo, the shot
 delay refusing a second shot in the same tick, bullets that hit, expire and do neither, and the
 manager's weapons, bullets, reload, jam clearing and target. No sound device is needed.
+
+## weapons_simple
+
+**The simple weapon module. `weapons.nvgt` is the full one, and the two are alternatives: both
+declare `weapon`, `weapon_type` and `weapon_manager`, so a game includes one or the other and
+never both. Including both does not compile, and the error does not say why: it is three
+"Name conflict" errors in the second file included, naming those three names.** If you see that,
+you have included both weapon modules.
+
+The light version: a weapon with ammo, jamming, damage and range, and a manager that holds
+several of them, with no bullets and no sound pool. For a menu-based game that wants the maths
+and none of the moving parts.
+
+```
+#include "weapons_simple.nvgt"
+
+void main() {
+	weapon_manager guns;
+	int pistol = guns.add_weapon("pistol", false, 12, "9mm", 12);
+	guns.get_weapon(pistol).jam_chance = 5;
+	if (guns.shoot(pistol))
+		print("bang");
+	guns.reload(pistol, 12, "9mm");
+	string[] lines = guns.get_all_weapons_status();
+	for (uint i = 0; i < lines.length(); i++)
+		print(lines[i]);
+}
+```
+
+- `weapon(name, is_melee, ammo, ammo_type, max_ammo)`: the fields are public here, so a game
+  sets `damage`, `range`, `jam_chance`, `reload_time`, `shot_delay` and the four sound names
+  directly. `can_shoot()`, `attempt_shoot()`, `reload(amount, ammo_type)`, `clear_jam()` and
+  `get_status()`.
+- `reload` fills up to the space left and never past it, and refuses a full weapon, the wrong
+  ammo type, a melee weapon, and an amount of zero or less.
+- `jam_chance` is a whole-number percent from 0 to 100. A jam blocks shooting until
+  `clear_jam`, which refuses until `jam_clear_time` milliseconds have passed (1000 by default).
+- A weapon waits `shot_delay` milliseconds after it is made before its first shot.
+- `weapon_manager`: `add_weapon`, `get_weapon`, `shoot`, `reload`, `clear_jam`,
+  `get_weapon_status(id)` and `get_all_weapons_status()`.
+
+**How it differs from the full module**, since a game has to pick one. The reload maths is the
+same code and was fixed the same way (both accepted a zero or negative amount, both refuse it
+now). The jam logic differs in one place: this module waits `jam_clear_time`, which is 1000
+milliseconds, while the full one waits `reload_time`, which defaults to 2000. The status string
+is a different format. The defaults differ: jam chance 0 here against 5, reload time 3000
+against 2000, shot delay 250 against 100. And this one has public fields where the full one has
+get_ and set_ methods.
+
+`tests/weapons_simple_selftest.nvgt` checks the reload boundaries (the amount that exactly
+fills the space, the full weapon, the wrong type, zero and negative amounts, melee), jamming at
+0, 50 and 100 percent, a jam blocking a shot and clearing restoring it, the shot delay, both
+status strings exactly, and the manager adding, selecting, shooting, reloading and reporting.
 
 ## Building
 

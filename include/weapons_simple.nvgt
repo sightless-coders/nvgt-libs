@@ -1,0 +1,214 @@
+/*
+weapons_simple.nvgt - THE SIMPLE WEAPON MODULE.
+
+This is the light version: a weapon with ammo, jamming, damage and range, and a manager that
+holds several, with no bullets and no sound pool. include/weapons.nvgt is the full version, with
+bullets, sound and a manager that drives them.
+
+**The two are alternatives. They both declare `class weapon`, `enum weapon_type` and
+`class weapon_manager`, so a game includes one or the other and never both. Including both does
+not compile, and the error it gives does not say why.** If you see "Name conflict" or a
+duplicate declaration naming weapon, weapon_type or weapon_manager, you have included both.
+
+Differences from the full version, beyond the bullets and sounds:
+- The status string reads differently: this one is "name (Melee) DMG:10 RNG:100 (5/10 9mm)".
+- The fields are public here, so a game reads and sets `damage`, `range` and the rest directly.
+  The full version keeps them private behind get_ and set_ methods.
+- Defaults differ: this one has a jam chance of 0, a reload time of 3000 and a shot delay of
+  250; the full version has 5, 2000 and 100.
+- Unjamming waits `jam_clear_time` here, which is 1000 milliseconds. The full version waits
+  `reload_time`. Set this one's `jam_clear_time` if you want it to match.
+
+**What including both actually says.** This is the whole error, so it can be recognised at a
+glance rather than debugged:
+
+    Compilation error: file: include/weapons_simple.nvgt
+    line: 32 (6)
+    ERROR: Name conflict. 'weapon_type' is a named type.
+
+    file: include/weapons_simple.nvgt
+    line: 37 (7)
+    ERROR: Name conflict. 'weapon' is a class.
+
+    file: include/weapons_simple.nvgt
+    line: 148 (7)
+    ERROR: Name conflict. 'weapon_manager' is a class.
+
+Three name conflicts in the second file included, naming the three types both files declare.
+Nothing about it says "you included two weapon modules"; that is what this note is for.
+
+The original header follows.
+*/
+
+/* weapons_simple.nvgt - Simple weapon and combat system
+ * Basic weapon management with ammunition and damage
+ * Designed for menu-based games with weapon mechanics
+ *
+ * NVGT - NonVisual Gaming Toolkit
+ */
+
+enum weapon_type {
+	WEAPON_MELEE = 0,
+	WEAPON_RANGED = 1
+}
+
+class weapon {
+	string weapon_name;
+	weapon_type type;
+	int current_ammo;
+	int max_ammo;
+	string ammo_type;
+	bool jammed;
+	int damage;
+	int range;
+	int jam_chance;
+	int reload_time;
+	int jam_clear_time;
+	int shot_delay;
+	string fire_sound;
+	string reload_sound;
+	string jam_sound;
+	string empty_sound;
+	timer last_shot;
+	timer jam_timer;
+	
+	weapon() {
+		reset();
+	}
+	
+	weapon(const string &in name, bool is_melee, int ammo = 0, const string &in ammo_type_name = "", int max_ammo_capacity = 0) {
+		reset();
+		weapon_name = name;
+		type = is_melee ? WEAPON_MELEE : WEAPON_RANGED;
+		current_ammo = ammo;
+		ammo_type = ammo_type_name;
+		max_ammo = max_ammo_capacity;
+	}
+	
+	void reset() {
+		weapon_name = "Unknown Weapon";
+		type = WEAPON_MELEE;
+		current_ammo = 0;
+		max_ammo = 0;
+		ammo_type = "";
+		jammed = false;
+		damage = 10;
+		range = 100;
+		jam_chance = 0;
+		reload_time = 3000;
+		jam_clear_time = 1000;
+		shot_delay = 250;
+		fire_sound = "";
+		reload_sound = "";
+		jam_sound = "";
+		empty_sound = "";
+		last_shot.restart();
+		jam_timer.restart();
+	}
+	
+	bool can_shoot() {
+		if (jammed) return false;
+		if (type == WEAPON_RANGED && current_ammo <= 0) return false;
+		if (last_shot.elapsed < shot_delay) return false;
+		return true;
+	}
+	
+	bool attempt_shoot() {
+		if (!can_shoot()) return false;
+		
+		last_shot.restart();
+		
+		// Check for jam on ranged weapons
+		if (type == WEAPON_RANGED && current_ammo > 0) {
+			if (random(1, 100) <= jam_chance) {
+				jammed = true;
+				jam_timer.restart();
+				return false; // Jammed
+			}
+			current_ammo--;
+		}
+		
+		return true; // Successful shot
+	}
+	
+	bool reload(int amount, const string &in ammo_type_check = "") {
+		if (type == WEAPON_MELEE) return false;
+		if (ammo_type_check != ammo_type && ammo_type != "") return false;
+		if (current_ammo >= max_ammo) return false;
+		
+		if (amount <= 0) return false; // an amount of nothing, or less, is not a reload
+		int space_available = max_ammo - current_ammo;
+		int ammo_to_add = (amount < space_available) ? amount : space_available;
+		current_ammo += ammo_to_add;
+		
+		return true;
+	}
+	
+	bool clear_jam() {
+		if (!jammed) return false;
+		if (jam_timer.elapsed < jam_clear_time) return false; // the original waited a second
+		
+		jammed = false;
+		return true;
+	}
+	
+	string get_status() {
+		string status = weapon_name + " (" + (type == WEAPON_MELEE ? "Melee" : "Ranged") + ")";
+		status += " DMG:" + damage + " RNG:" + range;
+		if (jammed) status += " JAMMED";
+		if (type == WEAPON_RANGED) {
+			status += " (" + current_ammo + "/" + max_ammo + " " + ammo_type + ")";
+		}
+		return status;
+	}
+}
+
+class weapon_manager {
+	array<weapon@> weapons;
+	
+	weapon_manager() {
+	}
+	
+	int add_weapon(const string &in name, bool is_melee, int ammo = 0, const string &in ammo_type = "", int max_ammo = 0) {
+		weapon@ w = weapon(name, is_melee, ammo, ammo_type, max_ammo);
+		weapons.insert_last(@w);
+		return weapons.length() - 1; // Return weapon ID
+	}
+	
+	weapon@ get_weapon(int weapon_id) {
+		if (weapon_id < 0 || weapon_id >= int(weapons.length())) return null;
+		return @weapons[weapon_id];
+	}
+	
+	bool shoot(int weapon_id) {
+		weapon@ w = get_weapon(weapon_id);
+		if (@w == null) return false;
+		return w.attempt_shoot();
+	}
+	
+	bool reload(int weapon_id, int ammo_amount, const string &in ammo_type = "") {
+		weapon@ w = get_weapon(weapon_id);
+		if (@w == null) return false;
+		return w.reload(ammo_amount, ammo_type);
+	}
+	
+	bool clear_jam(int weapon_id) {
+		weapon@ w = get_weapon(weapon_id);
+		if (@w == null) return false;
+		return w.clear_jam();
+	}
+	
+	string get_weapon_status(int weapon_id) {
+		weapon@ w = get_weapon(weapon_id);
+		if (@w == null) return "Invalid weapon ID";
+		return w.get_status();
+	}
+	
+	string[] get_all_weapons_status() {
+		string[] status_list;
+		for (uint i = 0; i < weapons.length(); i++) {
+			status_list.insert_last((i + 1) + ". " + weapons[i].get_status());
+		}
+		return status_list;
+	}
+}

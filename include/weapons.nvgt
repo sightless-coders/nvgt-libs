@@ -1,4 +1,14 @@
-/* weapons.nvgt - Weapon and bullet system for games
+/* weapons.nvgt - THE FULL WEAPON MODULE.
+
+This is the full version: weapons, bullets, sound and a manager that drives both.
+include/weapons_simple.nvgt is the light one, with no bullets and no sounds.
+
+**The two are alternatives. They both declare `class weapon`, `enum weapon_type` and
+`class weapon_manager`, so a game includes one or the other and never both. Including both does
+not compile, and the error it gives does not say why**: it is three "Name conflict" errors in
+the second file, naming weapon_type, weapon and weapon_manager.
+
+weapons.nvgt - Weapon and bullet system for games
  * Supports melee and ranged weapons with ammo, jamming, and physics-based bullets
  * Includes sound pool integration and pathfinding
  *

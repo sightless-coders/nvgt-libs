@@ -1,0 +1,156 @@
+// weapons_simple_selftest.nvgt - headless checks for the simple weapon module.
+// Run with: nvgt -I include tests/weapons_simple_selftest.nvgt
+// This is the simple module on its own. Including it together with weapons.nvgt does not
+// compile, on purpose: the two declare the same three names.
+#include "../include/weapons_simple.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok)
+{
+	if (ok)
+		print("PASS " + name);
+	else
+	{
+		print("FAIL " + name);
+		failures++;
+	}
+}
+
+void main()
+{
+	weapon plain;
+	check("the default name", plain.weapon_name == "Unknown Weapon");
+	check("the default jam chance is zero", plain.jam_chance == 0);
+	check("the default reload time is three seconds", plain.reload_time == 3000);
+	check("the default shot delay is a quarter second", plain.shot_delay == 250);
+	check("the default unjam wait is one second", plain.jam_clear_time == 1000);
+	check("a default weapon is melee", plain.type == WEAPON_MELEE);
+
+	weapon pistol("pistol", false, 5, "9mm", 10);
+	pistol.shot_delay = 0;
+	check("it is ranged", pistol.type == WEAPON_RANGED);
+	check("it can shoot when loaded", pistol.can_shoot());
+	check("the shot fires", pistol.attempt_shoot());
+	check("the shot used a round", pistol.current_ammo == 4);
+
+	check("the wrong ammo type is refused", !pistol.reload(5, "12g"));
+	check("the wrong ammo changed nothing", pistol.current_ammo == 4);
+	check("an amount equal to the space is accepted", pistol.reload(6, "9mm"));
+	check("and it fills the weapon exactly", pistol.current_ammo == 10);
+	check("a full weapon refuses a reload", !pistol.reload(1, "9mm"));
+	check("the full weapon is unchanged", pistol.current_ammo == 10);
+	check("an amount of zero is refused", !pistol.reload(0, "9mm"));
+	check("a negative amount is refused", !pistol.reload(-4, "9mm"));
+	check("the weapon still holds ten", pistol.current_ammo == 10);
+
+	weapon carbine("carbine", false, 0, "9mm", 10);
+	check("a partial reload works", carbine.reload(3, "9mm"));
+	check("it added three", carbine.current_ammo == 3);
+	check("more than the space adds only the space", carbine.reload(100, "9mm"));
+	check("it is full now", carbine.current_ammo == 10);
+
+	weapon untyped("zip", false, 0, "", 4);
+	check("a weapon with no ammo type takes any", untyped.reload(2, "whatever"));
+	check("the untyped reload worked", untyped.current_ammo == 2);
+
+	weapon club("club", true, 0, "", 0);
+	check("a melee weapon cannot be reloaded", !club.reload(5, ""));
+	club.shot_delay = 0;
+	check("a melee weapon can shoot", club.can_shoot());
+	check("and it uses no ammo", club.attempt_shoot() and club.current_ammo == 0);
+
+	weapon safe("safe", false, 50, "9mm", 50);
+	safe.shot_delay = 0;
+	safe.jam_chance = 0;
+	int fired = 0;
+	for (int i = 0; i < 50; i++)
+		if (safe.attempt_shoot())
+			fired++;
+	check("a jam chance of zero never jams", fired == 50 and !safe.jammed);
+
+	weapon bad("bad", false, 10, "9mm", 10);
+	bad.shot_delay = 0;
+	bad.jam_chance = 100;
+	check("a jam chance of a hundred never fires", !bad.attempt_shoot());
+	check("the weapon jammed", bad.jammed);
+	check("a jammed shot uses no ammo", bad.current_ammo == 10);
+	check("a jammed weapon cannot shoot", !bad.can_shoot());
+	check("the status says jammed", bad.get_status().find("JAMMED") >= 0);
+	check("clearing the jam too early is refused", !bad.clear_jam());
+	check("it is still jammed", bad.jammed);
+	bad.jam_clear_time = 0;
+	check("clearing after the wait works", bad.clear_jam());
+	check("it is not jammed any more", !bad.jammed);
+	check("clearing a jam that is not there is refused", !bad.clear_jam());
+	bad.jam_chance = 0;
+	check("shooting works again", bad.attempt_shoot());
+	check("and the ammo went down by one", bad.current_ammo == 9);
+
+	weapon sometimes("sometimes", false, 500, "9mm", 500);
+	sometimes.shot_delay = 0;
+	sometimes.jam_chance = 50;
+	sometimes.jam_clear_time = 0;
+	int jams = 0;
+	for (int i = 0; i < 200; i++)
+	{
+		if (!sometimes.attempt_shoot())
+			jams++;
+		sometimes.clear_jam();
+	}
+	check("a jam chance of fifty jams some of the time", jams > 0 and jams < 200);
+
+	weapon slow("slow", false, 10, "9mm", 10);
+	check("a fresh weapon is still on its first shot delay", !slow.can_shoot());
+	check("so it does not fire", !slow.attempt_shoot());
+	slow.shot_delay = 0;
+	check("with no delay it fires", slow.attempt_shoot());
+	slow.shot_delay = 1000;
+	check("a second shot in the same tick is refused", !slow.can_shoot());
+	check("and it does not fire", !slow.attempt_shoot());
+	check("only one round went", slow.current_ammo == 9);
+
+	weapon named("axe", true, 0, "", 0);
+	named.damage = 25;
+	named.range = 3;
+	check("a melee status names the type and the numbers", named.get_status() == "axe (Melee) DMG:25 RNG:3");
+	weapon gun("gun", false, 7, "9mm", 12);
+	gun.damage = 15;
+	gun.range = 40;
+	check("a ranged status adds the ammo", gun.get_status() == "gun (Ranged) DMG:15 RNG:40 (7/12 9mm)");
+
+	weapon_manager mgr;
+	check("a new manager holds nothing", mgr.weapons.length() == 0);
+	int pistol_id = mgr.add_weapon("pistol", false, 5, "9mm", 10);
+	int club_id = mgr.add_weapon("club", true);
+	check("the manager added two weapons", mgr.weapons.length() == 2);
+	check("the first is at index zero", pistol_id == 0);
+	check("the second is at index one", club_id == 1);
+	check("a weapon can be selected", mgr.get_weapon(pistol_id).weapon_name == "pistol");
+	check("the club is the melee one", mgr.get_weapon(club_id).type == WEAPON_MELEE);
+	check("an id past the end is null", @mgr.get_weapon(9) == null);
+	check("a negative id is null", @mgr.get_weapon(-1) == null);
+	mgr.get_weapon(pistol_id).shot_delay = 0;
+	mgr.get_weapon(pistol_id).jam_chance = 0;
+	check("shooting through the manager works", mgr.shoot(pistol_id));
+	check("the round was used", mgr.get_weapon(pistol_id).current_ammo == 4);
+	check("shooting a weapon that is not there is refused", !mgr.shoot(9));
+	check("reloading through the manager works", mgr.reload(pistol_id, 6, "9mm"));
+	check("it is full", mgr.get_weapon(pistol_id).current_ammo == 10);
+	check("reloading a weapon that is not there is refused", !mgr.reload(9, 1, "9mm"));
+	check("clearing a jam that is not there is refused", !mgr.clear_jam(pistol_id));
+	check("a status can be asked for by id", mgr.get_weapon_status(pistol_id) == "pistol (Ranged) DMG:10 RNG:100 (10/10 9mm)");
+	check("an invalid id gives a plain answer", mgr.get_weapon_status(9) == "Invalid weapon ID");
+	string[] all = mgr.get_all_weapons_status();
+	check("every weapon has a status line", all.length() == 2);
+	check("the status lines are numbered", all[0].substr(0, 3) == "1. " and all[1].substr(0, 3) == "2. ");
+	check("the first status line is the pistol", all[0].find("pistol") >= 0);
+	check("the second is the club", all[1].find("club") >= 0);
+
+	print("---");
+	if (failures == 0)
+		print("all checks passed");
+	else
+		print(failures + " check(s) failed");
+	exit();
+}

@@ -162,6 +162,14 @@ jobs:
           "$NVGT" -I include tests/weapons_selftest.nvgt 2>&1 | tee /tmp/weapons.log
           { echo '## Weapons selftest'; echo; echo '```'; tail -2 /tmp/weapons.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run the simple weapons selftest
+        env:
+          NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
+        run: |
+          set -o pipefail
+          "$NVGT" -I include tests/weapons_simple_selftest.nvgt 2>&1 | tee /tmp/weapons_simple.log
+          { echo '## Simple weapons selftest'; echo; echo '```'; tail -2 /tmp/weapons_simple.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Build the example for Windows
         env:
           NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
