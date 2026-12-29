@@ -1,0 +1,292 @@
+/*
+scoreboard.nvgt
+
+Local high scores: one score_entry per game, a table of them that sorts itself, and a file
+that keeps them between runs.
+
+An entry holds the player's name, the round they reached, an accuracy percentage worked out
+from their correct and total swaps, the moment it was scored, and the two swap counts
+themselves. Accuracy is correct over total times 100, and a game with no swaps at all scores
+0 rather than dividing by zero.
+
+The table sorts by round reached, highest first, and then by accuracy, highest first. Two
+entries that tie on both keep the order they were added in, on every sort and after a reload,
+so an identical pair never swaps places between runs. By default it keeps the best 10, which
+is what the original did; set max_entries to another number, or to 0 for no cap at all.
+
+Scores are kept in an ini file through the ini.nvgt that ships with NVGT. The file is written
+under a section named by a hardcoded key. That key is what ties a file to this game: change it
+and the old file is still there but no longer read, so its scores are orphaned. Leave it alone
+unless you mean to start fresh.
+
+A missing file, a file that will not load, and a file that loads but holds nothing readable
+all leave an empty table. Nothing throws and nothing is lost: the next save writes a good file.
+*/
+#include "ini.nvgt"
+
+// The key the scores are filed under. Changing this orphans the scores already on disk.
+const string default_score_key = "ScoreDataKey2024AscendingMatchLocalHighScores";
+
+class score_entry
+{
+	string player_name;
+	int round_reached;
+	double accuracy_percent;
+	uint64 timestamp;
+	int total_swaps;
+	int correct_swaps;
+
+	score_entry()
+	{
+		player_name = "";
+		round_reached = 0;
+		accuracy_percent = 0.0;
+		timestamp = 0;
+		total_swaps = 0;
+		correct_swaps = 0;
+	}
+
+	score_entry(string name, int round, int total, int correct, uint64 time)
+	{
+		player_name = name;
+		round_reached = round;
+		total_swaps = total;
+		correct_swaps = correct;
+		timestamp = time;
+		accuracy_percent = 0.0;
+		if (total > 0)
+			accuracy_percent = (double(correct) / double(total)) * 100.0;
+	}
+
+	// Work the accuracy out again after the swap counts are changed by hand.
+	void set_swaps(int total, int correct)
+	{
+		total_swaps = total;
+		correct_swaps = correct;
+		accuracy_percent = 0.0;
+		if (total > 0)
+			accuracy_percent = (double(correct) / double(total)) * 100.0;
+	}
+}
+
+class scoreboard
+{
+	score_entry[] local_scores;
+	string filename;
+	string data_key;
+	int max_entries;
+
+	scoreboard(string file = "data/scores.dat", string key = default_score_key)
+	{
+		filename = file;
+		data_key = key;
+		max_entries = 10;
+		load_scores();
+	}
+
+	void add_localscore(string player_name, int round_reached, int total_swaps, int correct_swaps)
+	{
+		score_entry new_entry(player_name, round_reached, total_swaps, correct_swaps, timestamp());
+		local_scores.insert_last(new_entry);
+		sort_scores();
+		if (max_entries > 0 and int(local_scores.length()) > max_entries)
+			local_scores.resize(max_entries);
+		save_scores();
+	}
+
+	/* Round first, highest first, then accuracy, highest first. The comparison is strict, so
+	 * two entries that tie on both are never swapped: they keep the order they were added in,
+	 * which the save and load keep as well. */
+	void sort_scores()
+	{
+		if (local_scores.length() < 2)
+			return;
+		for (uint i = 1; i < local_scores.length(); i++)
+		{
+			score_entry held = local_scores[i];
+			int j = int(i) - 1;
+			while (j >= 0 and comes_before(held, local_scores[j]))
+			{
+				local_scores[j + 1] = local_scores[j];
+				j--;
+			}
+			local_scores[j + 1] = held;
+		}
+	}
+
+	private bool comes_before(score_entry@ a, score_entry@ b)
+	{
+		if (a.round_reached != b.round_reached)
+			return a.round_reached > b.round_reached;
+		return a.accuracy_percent > b.accuracy_percent;
+	}
+
+	void save_scores()
+	{
+		string dir = directory_of(filename);
+		if (dir != "" and !directory_exists(dir))
+			directory_create(dir);
+		ini data;
+		if (!data.create_section(data_key))
+			return;
+		for (uint i = 0; i < local_scores.length(); i++)
+		{
+			string prefix = "score_" + i + "_";
+			data.set_string(data_key, prefix + "name", clean_field(local_scores[i].player_name));
+			data.set_string(data_key, prefix + "round", "" + local_scores[i].round_reached);
+			data.set_double(data_key, prefix + "accuracy", local_scores[i].accuracy_percent);
+			data.set_string(data_key, prefix + "timestamp", "" + local_scores[i].timestamp);
+			data.set_string(data_key, prefix + "total_swaps", "" + local_scores[i].total_swaps);
+			data.set_string(data_key, prefix + "correct_swaps", "" + local_scores[i].correct_swaps);
+		}
+		data.set_string(data_key, "score_count", "" + int(local_scores.length()));
+		data.save(filename);
+	}
+
+	void load_scores()
+	{
+		local_scores.resize(0);
+		ini data;
+		if (!data.load(filename))
+			return; // no file yet, or nothing that loads: an empty table
+		if (!data.key_exists(data_key, "score_count"))
+			return;
+		int count = parse_int(data.get_string(data_key, "score_count", "0"));
+		if (count <= 0 or count > 1000)
+			return; // nothing saved, or a count that cannot be trusted
+		for (int i = 0; i < count; i++)
+		{
+			string prefix = "score_" + i + "_";
+			if (!data.key_exists(data_key, prefix + "name"))
+				break;
+			score_entry entry;
+			entry.player_name = data.get_string(data_key, prefix + "name", "");
+			entry.round_reached = parse_int(data.get_string(data_key, prefix + "round", "0"));
+			entry.accuracy_percent = data.get_double(data_key, prefix + "accuracy", 0.0);
+			// a microsecond stamp is 16 digits, which a double still holds exactly
+			entry.timestamp = uint64(parse_double(data.get_string(data_key, prefix + "timestamp", "0")));
+			entry.total_swaps = parse_int(data.get_string(data_key, prefix + "total_swaps", "0"));
+			entry.correct_swaps = parse_int(data.get_string(data_key, prefix + "correct_swaps", "0"));
+			local_scores.insert_last(entry);
+		}
+	}
+
+	void clear_scores()
+	{
+		local_scores.resize(0);
+		// written fresh rather than emptied: an ini file with nothing in it does not save,
+		// which would leave the old scores on disk
+		string dir = directory_of(filename);
+		if (dir != "" and !directory_exists(dir))
+			directory_create(dir);
+		ini data;
+		if (!data.create_section(data_key))
+			return;
+		data.set_string(data_key, "score_count", "0");
+		data.save(filename);
+	}
+
+	int get_score_count()
+	{
+		return int(local_scores.length());
+	}
+
+	bool is_high_score(int round_reached, double accuracy)
+	{
+		if (max_entries <= 0)
+			return true; // nothing is ever dropped
+		if (int(local_scores.length()) < max_entries)
+			return true;
+		score_entry@ worst = local_scores[local_scores.length() - 1];
+		if (round_reached > worst.round_reached)
+			return true;
+		if (round_reached == worst.round_reached and accuracy > worst.accuracy_percent)
+			return true;
+		return false;
+	}
+
+	// The one-line summary a menu shows for an entry.
+	string entry_text(uint index)
+	{
+		if (index >= local_scores.length())
+			return "";
+		score_entry@ e = local_scores[index];
+		return (index + 1) + ": " + e.player_name +
+			", made it to round " + e.round_reached +
+			", with an accuracy of " + format_float(e.accuracy_percent, "", 0, 1) + "%";
+	}
+
+	// The detail block shown when an entry is opened.
+	string entry_details(uint index)
+	{
+		if (index >= local_scores.length())
+			return "";
+		score_entry@ e = local_scores[index];
+		return "Player: " + e.player_name + "\n" +
+			"Round reached: " + e.round_reached + "\n" +
+			"Total swaps made: " + e.total_swaps + "\n" +
+			"Correct swaps: " + e.correct_swaps + "\n" +
+			"Accuracy: " + format_float(e.accuracy_percent, "", 0, 2) + "%\n" +
+			"Date achieved: " + format_timestamp(e.timestamp);
+	}
+
+	/* The date is worked out from the stamp itself: NVGT's timestamp() counts microseconds since
+	 * 1970 in UTC, and the build's datetime type would not take a value that large, so the
+	 * arithmetic is done here. The result is UTC, not the machine's local time. */
+	string format_timestamp(uint64 stamp)
+	{
+		if (stamp == 0)
+			return "not recorded";
+		int64 seconds = int64(stamp / 1000000);
+		int64 days = seconds / 86400;
+		int64 rest = seconds % 86400;
+		if (rest < 0)
+		{
+			rest += 86400;
+			days--;
+		}
+		int64 z = days + 719468;
+		int64 era = (z - (z % 146097)) / 146097;
+		if (z < 0 and z % 146097 != 0)
+			era = (z - 146096 - (z - 146096) % 146097) / 146097;
+		int64 doe = z - era * 146097;
+		int64 yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+		int64 year = yoe + era * 400;
+		int64 doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+		int64 mp = (5 * doy + 2) / 153;
+		int64 day = doy - (153 * mp + 2) / 5 + 1;
+		int64 month = mp + 3;
+		if (mp >= 10)
+			month = mp - 9;
+		if (month <= 2)
+			year++;
+		int hour = int(rest / 3600);
+		int minute = int((rest % 3600) / 60);
+		return "" + year + "-" + pad2(int(month)) + "-" + pad2(int(day)) + " " + pad2(hour) + ":" + pad2(minute) + " UTC";
+	}
+
+	private string pad2(int value)
+	{
+		if (value < 10)
+			return "0" + value;
+		return "" + value;
+	}
+
+	private string directory_of(const string&in path)
+	{
+		int cut = path.find_last_of("/\\");
+		if (cut < 0)
+			return "";
+		return path.substr(0, cut);
+	}
+
+	// An ini file is line based, so a name with a tab or a line break in it would break the file.
+	private string clean_field(const string&in text)
+	{
+		string cleaned = text;
+		cleaned = cleaned.replace("\r", " ");
+		cleaned = cleaned.replace("\n", " ");
+		cleaned = cleaned.replace("\t", " ");
+		return cleaned;
+	}
+}

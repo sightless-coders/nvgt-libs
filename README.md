@@ -35,7 +35,7 @@ LICENSE) with the credits above kept intact.
 
 ```
 include/            one .nvgt per CAEpy .py module, plus cards, collider, dice, door,
-                    game_object, hazard, map, music_system and game_skeleton
+                    game_object, hazard, map, music_system, scoreboard and game_skeleton
 examples/sound_maze/ a small playable game built on the framework
 examples/game_skeleton/ the skeleton game, with its sounds
 tests/              headless checks, one selftest per library
@@ -622,6 +622,65 @@ aims at.
 finds and their order, the levels each track and key has, the fallbacks and clamps in `resolve`,
 the file name builder, and the volume and pause state, with no audio at all. It runs headless in CI
 with the others.
+
+## scoreboard
+
+Local high scores: one entry per game, a table that sorts itself, and a file that keeps it
+between runs.
+
+- `score_entry`: the player's name, the round they reached, an accuracy percentage, the moment
+  it was scored, and the correct and total swap counts. The accuracy is correct swaps over
+  total swaps times 100, and a game with no swaps scores 0 instead of dividing by zero.
+  `set_swaps` works it out again if the counts are changed by hand.
+- `scoreboard(filename, key)`: the table. Both arguments have defaults
+  (`data/scores.dat` and the key below), and the file is loaded as soon as the object exists.
+- `add_localscore(name, round, total_swaps, correct_swaps)`: adds an entry with the current
+  time, sorts, trims to the cap, and saves.
+- `sort_scores()`: round reached first, highest first, then accuracy, highest first. The
+  comparison is strict, so two entries that tie on both keep the order they were added in, on
+  every sort and after a reload. An identical pair never swaps places between runs.
+- `max_entries`: how many scores are kept, 10 by default, which is what the original did. Set
+  it to another number, or to 0 for no cap at all. `is_high_score(round, accuracy)` uses it to
+  say whether a new score would get in.
+- `get_score_count()`, `clear_scores()`, `load_scores()`, `save_scores()`.
+- `entry_text(i)` and `entry_details(i)`: the one-line summary and the detail block, ready to
+  put in a menu. The original opened a menu of its own with the game's menu object, an alert,
+  a yes/no box and speech; that stays in the game, and the library gives it the words.
+- `format_timestamp(stamp)`: the date in UTC, worked out from the stamp.
+
+**The file and its key.** Scores are kept in an ini file through the `ini.nvgt` that ships with
+NVGT, under a section named by a hardcoded key,
+`ScoreDataKey2024AscendingMatchLocalHighScores`. That key is what ties a file to this game:
+change it and the old file stays on disk but is no longer read, so the scores in it are
+orphaned. Leave it alone unless you mean to start fresh, and pass your own key only if you
+want a second, separate table.
+
+A missing file, a file that will not load, and a file that loads with nothing readable in it
+all leave an empty table: nothing throws, and the next save writes a good file. A name with a
+tab or a line break in it is cleaned on the way out, because the file is line based.
+
+```
+#include "scoreboard.nvgt"
+
+void main() {
+	scoreboard scores;
+	string player_name = "Sam";
+	int round_reached = 7;
+	int total_swaps = 40;
+	int correct_swaps = 34;
+	double accuracy = 85.0;
+	if (scores.is_high_score(round_reached, accuracy))
+		scores.add_localscore(player_name, round_reached, total_swaps, correct_swaps);
+	for (int i = 0; i < scores.get_score_count(); i++)
+		print(scores.entry_text(i));
+}
+```
+
+`tests/scoreboard_selftest.nvgt` checks it with real files under `tests/tmp_scores/`, so the
+saving and loading are proved too: the accuracy maths including no swaps at all, the sort order
+with a tie on the round and a tie on both, the cap and no cap, every field surviving a save and
+a reload, a missing file, a corrupt file, a name with a tab and a line break, clearing, and
+the strings a menu shows.
 
 ## Building
 

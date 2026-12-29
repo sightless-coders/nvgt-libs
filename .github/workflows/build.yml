@@ -138,6 +138,14 @@ jobs:
           "$NVGT" -I include tests/music_system_selftest.nvgt 2>&1 | tee /tmp/music_system.log
           { echo '## Music system selftest'; echo; echo '```'; tail -2 /tmp/music_system.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run the scoreboard selftest
+        env:
+          NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
+        run: |
+          set -o pipefail
+          "$NVGT" -I include tests/scoreboard_selftest.nvgt 2>&1 | tee /tmp/scoreboard.log
+          { echo '## Scoreboard selftest'; echo; echo '```'; tail -2 /tmp/scoreboard.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Build the example for Windows
         env:
           NVGT: ${{ steps.nvgt.outputs.path }}/nvgt

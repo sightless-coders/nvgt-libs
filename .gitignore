@@ -3,3 +3,4 @@
 keymap.txt
 tests/dice_selftest_*.dat
 tests/dice_selftest_*.txt
+tests/tmp_scores/
