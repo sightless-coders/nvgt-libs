@@ -49,6 +49,19 @@ void main() {
 	check("an item with no text has no letter, and does not crash", letters.get_item_letter(3) == "");
 	check("a given key wins over the text", letters.get_item_letter(4) == "c");
 
+	// the activate flag: it lives in the menu's own array, so it does not matter whether the item
+	// class in use has the field
+	dynamic_menu_pro acts;
+	int plain = acts.add_item_extended("sounds/a.ogg", true);
+	int firing = acts.add_item_extended("sounds/b.ogg", true, "b", "", true);
+	int held = acts.add_item_extended("sounds/c.ogg", true, "c", "", false);
+	check("an item added with the default fires on its own", acts.get_item_activates(plain));
+	check("an item added with the flag set does", acts.get_item_activates(firing));
+	check("and one added with it clear does not", !acts.get_item_activates(held));
+	check("a position that is not there never fires", !acts.get_item_activates(9));
+	acts.reset(false);
+	check("reset clears the flags with the items", !acts.get_item_activates(1) && acts.get_item_count() == 0);
+
 	// reset
 	dynamic_menu_pro settings;
 	settings.enable_numbers = true;

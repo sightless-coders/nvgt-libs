@@ -153,6 +153,11 @@ class dynamic_menu_pro {
 	bool running;
 	int menu_position;
 	dynamic_menu_item[] item_list;
+	// Whether choosing an item fires straight away, kept here rather than in the item class. The
+	// family's item class has an activate field and an older variant of it does not, and a module that
+	// reads the item's field cannot compile against the older one. Nothing in the collection reads or
+	// writes the field outside the menu copies this replaces, so keeping it here costs nothing.
+	bool[] item_activate;
 	string multichar;
 	timer multichar_timer;
 
@@ -232,7 +237,8 @@ class dynamic_menu_pro {
 		item_list[new_index].option = filename;
 		item_list[new_index].is_filename = is_filename;
 		item_list[new_index].name = name;
-		item_list[new_index].activate = act;
+		item_activate.resize(new_index + 1);
+		item_activate[new_index] = act;
 		// The original took filename[0], which is out of bounds on an empty name. The letter comes from
 		// the item's own text instead, which is what a player types to reach it.
 		string source = (filename.is_empty() ? name : filename);
@@ -247,6 +253,12 @@ class dynamic_menu_pro {
 	string get_item_name(int item) {
 		if(item < 1 || item > item_list.length()) return "";
 		return item_list[item - 1].name;
+	}
+
+	// Whether choosing this item fires it straight away, which add_item_extended's last argument sets.
+	bool get_item_activates(int item) {
+		if(item < 1 || item > int(item_activate.length())) return false;
+		return item_activate[item - 1];
 	}
 
 	// The letter a player types to reach an item, which is what first-letter navigation matches.
@@ -347,6 +359,7 @@ class dynamic_menu_pro {
 	bool reset(bool completely) {
 		running = false;
 		item_list.resize(0);
+		item_activate.resize(0);
 		menu_position = 0;
 		multichar = "";
 		music_fade.active = false;
@@ -515,7 +528,7 @@ class dynamic_menu_pro {
 			if((enable_enter && key_pressed(KEY_RETURN)) || (enable_space && key_pressed(KEY_SPACE))) {
 				if(menu_position != 0) {
 					play_enter_sound();
-					if(item_list[menu_position - 1].activate) {
+					if(menu_position - 1 < int(item_activate.length()) && item_activate[menu_position - 1]) {
 						running = false;
 						return menu_position;
 					}
