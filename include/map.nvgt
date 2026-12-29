@@ -1,0 +1,133 @@
+/* map.nvgt - the level surface grid and the sounds that come off it.
+ *
+ * The original kept this as three globals and two free functions rather than a class:
+ * `tiles` (an array of surface ids, one per x position), `level_width`, `level_height`,
+ * plus get_tile_folder() and get_how_many_footsteps(). Both of those are reproduced
+ * here exactly as recovered, including a quirk noted below.
+ *
+ * Surface ids are the values stored in `tiles` and are what get_tile_folder() maps to
+ * a folder under sounds/movement/.
+ */
+
+const int TILE_GRASS = 0;
+const int TILE_GRAVEL = 1;
+const int TILE_WOOD1 = 2;
+const int TILE_WOOD2 = 3;
+const int TILE_COUNT = 4;
+
+const string MOVEMENT_PATH = "sounds/movement/";
+
+// Recovered verbatim: a switch over 0..3, and the empty string for anything above 3.
+string get_tile_folder(int tile) {
+	switch (tile) {
+		case TILE_GRASS: return "grass";
+		case TILE_GRAVEL: return "gravel";
+		case TILE_WOOD1: return "wood1";
+		case TILE_WOOD2: return "wood2";
+	}
+	return "";
+}
+
+/* Recovered verbatim, and it is deliberately asymmetric: grass (tile 0) uses six
+ * footstep variants while every other surface uses eight.
+ *
+ * All four folders actually ship eight numbered files, so grass/7.ogg and grass/8.ogg
+ * exist but were never played. Raising this to 8 would be a behaviour change, not a
+ * bug fix, so it is left as the original had it.
+ */
+int get_how_many_footsteps(int tile) {
+	if (tile > 0) return 8;
+	if (tile == 0) return 6;
+	return 0;
+}
+
+class game_map {
+	uint8[] tiles;
+	int width = 0;
+	int height = 0;
+
+	void resize(int new_width, int new_height = 1) {
+		width = new_width;
+		height = new_height;
+		tiles.resize(width < 0 ? 0 : width);
+		initialize();
+	}
+
+	// The original's initialize_tiles(): every position back to the default surface.
+	void initialize(int tile = TILE_GRASS) {
+		for (uint i = 0; i < tiles.length(); i++) tiles[i] = tile;
+	}
+
+	bool in_bounds(int x) const { return x >= 0 and uint(x) < tiles.length(); }
+
+	int get_tile(int x) const {
+		return in_bounds(x) ? int(tiles[x]) : TILE_GRASS;
+	}
+
+	bool set_tile(int x, int tile) {
+		if (!in_bounds(x) or tile < 0 or tile >= TILE_COUNT) return false;
+		tiles[x] = uint8(tile);
+		return true;
+	}
+
+	// Fill an inclusive span, which is how the level builder lays surfaces down.
+	bool set_range(int from_x, int to_x, int tile) {
+		if (from_x > to_x) { int t = from_x; from_x = to_x; to_x = t; }
+		bool any_set = false;
+		for (int x = from_x; x <= to_x; x++) any_set = set_tile(x, tile) or any_set;
+		return any_set;
+	}
+
+	string folder_at(int x) const { return get_tile_folder(get_tile(x)); }
+
+	/* Footstep `index` (1-based) for the surface at x.
+	 *
+	 * character::play_step_sound walks these in order off a step_counter rather than
+	 * picking at random, so the deterministic form is the one the walk cycle needs.
+	 * Returns "" when the surface has no folder, so callers can skip the play rather
+	 * than asking the sound system for a path that cannot exist.
+	 */
+	string footstep_path(int x, int index) const {
+		string folder = get_tile_folder(get_tile(x));
+		if (folder.is_empty()) return "";
+		return MOVEMENT_PATH + folder + "/" + index + ".ogg";
+	}
+
+	// A random footstep for the surface at x, for callers that do not keep a cycle.
+	string footstep_at(int x) const {
+		int tile = get_tile(x);
+		string folder = get_tile_folder(tile);
+		if (folder.is_empty()) return "";
+		int n = get_how_many_footsteps(tile);
+		if (n < 1) return "";
+		return footstep_path(x, random(1, n));
+	}
+
+	// How many variants the surface at x cycles through.
+	int footstep_count(int x) const { return get_how_many_footsteps(get_tile(x)); }
+
+	string land_at(int x) const {
+		string folder = get_tile_folder(get_tile(x));
+		return folder.is_empty() ? "" : MOVEMENT_PATH + folder + "/land.ogg";
+	}
+
+	/* Falling onto a surface. Gravel ships no fall_*.ogg files, so this reports "" for
+	 * it and the caller falls back to the landing sound - the same outcome the
+	 * original reached by the file simply not being there. */
+	string fall_at(int x, int variants = 4) const {
+		string folder = get_tile_folder(get_tile(x));
+		if (folder.is_empty()) return "";
+		string path = MOVEMENT_PATH + folder + "/fall_" + random(1, variants) + ".ogg";
+		return file_exists(path) ? path : "";
+	}
+
+	string turn_sound() const { return MOVEMENT_PATH + "turn.ogg"; }
+	string wall_sound() const { return MOVEMENT_PATH + "wall.ogg"; }
+}
+
+game_map map;
+
+// The original addressed these directly; keep them so ported call sites still read
+// the way they did.
+int get_level_width() property { return map.width; }
+int get_level_height() property { return map.height; }

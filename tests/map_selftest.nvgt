@@ -1,0 +1,137 @@
+// map_selftest.nvgt - headless checks for the surface grid and its movement sounds.
+// Run with: nvgt -I include tests/map_selftest.nvgt
+// Nothing here plays a sound: the checks are about the paths the grid hands out. The one file
+// under tests/sounds/ is a fixture, so the check that a fall sound is only offered when the file
+// is really there has something to find.
+#include "../include/map.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok) {
+	if (ok) print("PASS " + name);
+	else { print("FAIL " + name); failures++; }
+}
+
+// the variant number at the end of a footstep or fall path, or -1
+int variant_of(string path) {
+	int slash = path.find_last("/");
+	if (slash < 0) return -1;
+	string name = path.substr(slash + 1);
+	int dot = name.find(".");
+	if (dot < 0) return -1;
+	return parse_int(name.substr(0, dot));
+}
+
+void main() {
+	// a fresh grid
+	map.resize(10);
+	check("resize sets the width", map.width == 10);
+	check("resize makes one tile per position", map.tiles.length() == 10);
+	bool all_grass = true;
+	for (int x = 0; x < 10; x++) if (map.get_tile(x) != TILE_GRASS) all_grass = false;
+	check("every tile starts as grass", all_grass);
+	check("a tile off the end reads as grass", map.get_tile(99) == TILE_GRASS);
+	check("a tile before the start reads as grass", map.get_tile(-1) == TILE_GRASS);
+
+	// setting one tile
+	check("a tile can be set", map.set_tile(3, TILE_GRAVEL));
+	check("the tile took the surface", map.get_tile(3) == TILE_GRAVEL);
+	check("a tile number that is not a surface is refused", !map.set_tile(4, TILE_COUNT));
+	check("a negative surface is refused", !map.set_tile(4, -1));
+	check("the refused tile did not change", map.get_tile(4) == TILE_GRASS);
+	check("a position past the end is refused", !map.set_tile(10, TILE_GRAVEL));
+	check("a position before the start is refused", !map.set_tile(-1, TILE_GRAVEL));
+
+	// a range
+	map.resize(10);
+	check("a range reports that it set something", map.set_range(2, 5, TILE_WOOD1));
+	check("the range starts where it was asked", map.get_tile(2) == TILE_WOOD1);
+	check("the range covers the end it was given", map.get_tile(5) == TILE_WOOD1);
+	check("the range leaves the tile before it alone", map.get_tile(1) == TILE_GRASS);
+	check("the range leaves the tile after it alone", map.get_tile(6) == TILE_GRASS);
+	check("a reversed range still fills", map.set_range(9, 7, TILE_WOOD2));
+	check("the reversed range covers its low end", map.get_tile(7) == TILE_WOOD2);
+	check("the reversed range covers its high end", map.get_tile(9) == TILE_WOOD2);
+	check("a range outside the grid reports nothing set", !map.set_range(20, 30, TILE_GRAVEL));
+
+	// folders
+	check("grass is its own folder", get_tile_folder(TILE_GRASS) == "grass");
+	check("gravel is its own folder", get_tile_folder(TILE_GRAVEL) == "gravel");
+	check("wood1 is its own folder", get_tile_folder(TILE_WOOD1) == "wood1");
+	check("wood2 is its own folder", get_tile_folder(TILE_WOOD2) == "wood2");
+	check("a number above the surfaces has no folder", get_tile_folder(TILE_COUNT) == "");
+
+	// footstep paths
+	map.resize(10);
+	check("a footstep is the numbered file for the surface", map.footstep_path(0, 3) == "sounds/movement/grass/3.ogg");
+	map.set_tile(1, TILE_GRAVEL);
+	check("the footstep follows the surface", map.footstep_path(1, 1) == "sounds/movement/gravel/1.ogg");
+	map.tiles[2] = TILE_COUNT;
+	check("a surface with no folder has no footstep", map.footstep_path(2, 1) == "");
+	// the recovered count function answers eight for anything above zero, valid surface or not;
+	// the folder is what says whether there is anything to play
+	check("a surface with no folder still reports eight variants, as recovered", map.footstep_count(2) == 8);
+
+	// how many variants, including the quirk that grass has six where the rest have eight
+	map.resize(10);
+	map.set_tile(1, TILE_GRAVEL);
+	map.set_tile(2, TILE_WOOD1);
+	map.set_tile(3, TILE_WOOD2);
+	check("grass cycles through six", map.footstep_count(0) == 6);
+	check("gravel cycles through eight", map.footstep_count(1) == 8);
+	check("wood1 cycles through eight", map.footstep_count(2) == 8);
+	check("wood2 cycles through eight", map.footstep_count(3) == 8);
+
+	// a random footstep stays inside the count
+	bool in_range = true;
+	bool saw_six = false;
+	for (int i = 0; i < 300; i++) {
+		int v = variant_of(map.footstep_at(0));
+		if (v < 1 || v > 6) in_range = false;
+		if (v == 6) saw_six = true;
+	}
+	check("a grass footstep stays within its six", in_range);
+	check("a grass footstep does reach the sixth", saw_six);
+	in_range = true;
+	bool saw_eight = false;
+	for (int i = 0; i < 400; i++) {
+		int v = variant_of(map.footstep_at(1));
+		if (v < 1 || v > 8) in_range = false;
+		if (v == 8) saw_eight = true;
+	}
+	check("a gravel footstep stays within its eight", in_range);
+	check("a gravel footstep does reach the eighth", saw_eight);
+	map.tiles[4] = TILE_COUNT;
+	check("a footstep on a surface with no folder is empty", map.footstep_at(4) == "");
+
+	// falling: only where the file is really there
+	map.resize(10);
+	map.set_tile(1, TILE_GRAVEL);
+	map.set_tile(2, TILE_WOOD1);
+	check("a fall on gravel is empty", map.fall_at(1, 1) == "");
+	check("a fall is offered where the file exists", map.fall_at(2, 1) == "sounds/movement/wood1/fall_1.ogg");
+	map.tiles[3] = TILE_COUNT;
+	check("a fall on a surface with no folder is empty", map.fall_at(3, 1) == "");
+
+	// landing, turning, walls
+	check("a landing sound is the surface's own", map.land_at(0) == "sounds/movement/grass/land.ogg");
+	check("a landing on a surface with no folder is empty", map.land_at(3) == "");
+	check("the turn sound is the movement folder's", map.turn_sound() == "sounds/movement/turn.ogg");
+	check("the wall sound is the movement folder's", map.wall_sound() == "sounds/movement/wall.ogg");
+
+	// the global the ported call sites use
+	check("the global grid is the one being filled", map.width == 10 && map.tiles.length() == 10);
+	check("the width property reads the grid", get_level_width() == 10);
+
+	// starting over
+	map.resize(4);
+	map.set_tile(0, TILE_WOOD2);
+	map.initialize();
+	check("initialize puts every surface back to grass", map.get_tile(0) == TILE_GRASS);
+	map.set_tile(1, TILE_GRAVEL);
+	map.initialize(TILE_WOOD1);
+	check("initialize can start on another surface", map.get_tile(1) == TILE_WOOD1);
+
+	print(failures == 0 ? "ALL CHECKS PASSED" : (failures + " CHECK(S) FAILED"));
+	exit(failures);
+}

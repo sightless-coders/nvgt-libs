@@ -16,9 +16,11 @@ class recording_pool : sound_pool {
 	recording_pool() { super(100); }
 	int stationary_calls = 0;
 	string last_file = "";
+	array<string>@ files = array<string>();
 	int play_stationary(string filename, bool looping, bool persistent = false) {
 		stationary_calls++;
 		last_file = filename;
+		files.insert_last(filename);
 		return 0;
 	}
 	int play_2d(string filename, float lx, float ly, float sx, float sy, bool looping, bool persistent = false) {
@@ -26,6 +28,15 @@ class recording_pool : sound_pool {
 		last_file = filename;
 		return 0;
 	}
+}
+
+int variant_of(string path) {
+	int slash = path.find_last("/");
+	if (slash < 0) return -1;
+	string name = path.substr(slash + 1);
+	int dot = name.find(".");
+	if (dot < 0) return -1;
+	return parse_int(name.substr(0, dot));
 }
 
 void settle() {
@@ -109,9 +120,9 @@ void main() {
 	me.x = 0;
 	update_camera();
 	check("the camera stops at the left edge", camera.x == 0);
-	me.x = level_width - 1;
+	me.x = world_width - 1;
 	update_camera();
-	check("the camera stops at the right edge", camera.x == level_width - view_width);
+	check("the camera stops at the right edge", camera.x == world_width - view_width);
 	me.x = 700;
 	update_camera();
 	check("the camera follows in the middle", camera.x == 700 - view_width / 2);
@@ -185,6 +196,69 @@ void main() {
 	update_player();
 	check("a jump plays its sound through the pool", pool.stationary_calls > 0 && pool.last_file == "sounds/blip.wav");
 	@p = null;
+
+	// ---- the ground you walk on: map.nvgt ----
+	load_level(1);
+	check("level 1 lays down a surface for every tile", map.width == 1600);
+	check("the floor is wood", map.folder_at(100) == "wood1");
+	check("the gravel stretch is gravel", map.folder_at(900) == "gravel");
+	check("the grass stretch is grass", map.folder_at(1300) == "grass");
+	load_level(2);
+	check("level 2 has surfaces of its own", map.width == 1900 && map.folder_at(100) == "wood2");
+	check("level 2 has its gravel stretch", map.folder_at(700) == "gravel");
+
+	// walking plays the footstep of the surface under the player
+	load_level(1);
+	settle();
+	recording_pool steps;
+	@p = @steps;
+	me.x = 900;
+	me.y = 500;
+	move_dir = 1;
+	for (int i = 0; i < 30; i++) update_player();
+	move_dir = 0;
+	check("walking plays footsteps", steps.files.length() > 0);
+	bool on_gravel = true;
+	bool in_variants = true;
+	for (uint i = 0; i < steps.files.length(); i++) {
+		string f = steps.files[i];
+		if (f.find("sounds/movement/gravel/") != 0) on_gravel = false;
+		int v = variant_of(f);
+		if (v < 1 || v > 8) in_variants = false;
+	}
+	check("the footsteps are the surface you are on", on_gravel);
+	check("every footstep stays within the variants", in_variants);
+
+	// and the same walk on wood is wood
+	load_level(1);
+	settle();
+	recording_pool wood;
+	@p = @wood;
+	me.x = 200;
+	me.y = 500;
+	move_dir = 1;
+	for (int i = 0; i < 30; i++) update_player();
+	move_dir = 0;
+	check("a different surface sounds different", wood.files.length() > 0 && wood.last_file.find("sounds/movement/wood1/") == 0);
+
+	// landing uses the surface's own landing sound
+	load_level(1);
+	me.x = 900;
+	me.y = 440;
+	recording_pool landing;
+	@p = @landing;
+	for (int i = 0; i < 60; i++) update_player();
+	check("landing plays the surface's landing sound", landing.last_file == "sounds/movement/gravel/land.ogg");
+	@p = null;
+
+	// a footstep with no pool does not fall over
+	load_level(1);
+	settle();
+	me.x = 900;
+	move_dir = 1;
+	for (int i = 0; i < 30; i++) update_player();
+	move_dir = 0;
+	check("walking with no pool does not fall over", true);
 
 	print(failures == 0 ? "ALL CHECKS PASSED" : (failures + " CHECK(S) FAILED"));
 	exit(failures);

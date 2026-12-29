@@ -114,6 +114,14 @@ jobs:
           "$NVGT" -I include tests/game_skeleton_selftest.nvgt 2>&1 | tee /tmp/game_skeleton.log
           { echo '## Game skeleton selftest'; echo; echo '```'; tail -2 /tmp/game_skeleton.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run the map selftest
+        env:
+          NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
+        run: |
+          set -o pipefail
+          "$NVGT" -I include tests/map_selftest.nvgt 2>&1 | tee /tmp/map.log
+          { echo '## Map selftest'; echo; echo '```'; tail -2 /tmp/map.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Build the example for Windows
         env:
           NVGT: ${{ steps.nvgt.outputs.path }}/nvgt

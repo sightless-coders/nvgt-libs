@@ -10,6 +10,7 @@ It is built out of the other libraries in this repository, which is also how the
   collider.nvgt   every solid block in a level
   door.nvgt       the way from level 1 to level 2
   hazard.nvgt     the lava in level 2
+  map.nvgt        the surface under your feet, and the footstep it makes
   sound_pool.nvgt everything you hear, placed where it is in the level
 and NVGT's own menu.nvgt for the title menu.
 
@@ -29,6 +30,7 @@ MIT, like the rest of this repository.
 #include "collider.nvgt"
 #include "door.nvgt"
 #include "hazard.nvgt"
+#include "map.nvgt"
 #include "menu.nvgt"
 #include "sound_pool.nvgt"
 
@@ -55,8 +57,8 @@ double step_seconds = 0.016;
 int step_ms = 16;
 
 // ---- the level ----
-double level_width = 1600;
-double level_height = 600;
+double world_width = 1600;
+double world_height = 600;
 double view_width = 800;
 double view_height = 600;
 double start_x = 60;
@@ -116,6 +118,8 @@ bool quiet = false;             // the tests turn speech off with this
 sound_pool@ p = null;           // positional audio; null means a silent build
 int move_dir = 0;               // what handle_input leaves for update_player: -1, 0 or 1
 bool want_jump = false;
+int step_index = 0;             // which numbered footstep of the surface plays next
+double step_timer = 0;
 
 // the menu, as his file had it
 menu m;
@@ -143,6 +147,20 @@ void play_here(string sound)
 {
 if (@p == null) return;
 p.play_stationary(sound, false);
+}
+
+// One footstep from the surface the player is standing on, cycling through the numbered files
+// the way a walk cycle does. map.nvgt gives the surface; this only decides when to ask it.
+void play_footstep()
+{
+if (@p == null) return;
+int x = int(me.x);
+int count = map.footstep_count(x);
+if (count < 1) return;
+step_index++;
+if (step_index > count) step_index = 1;
+string path = map.footstep_path(x, step_index);
+if (path != "") p.play_stationary(path, false);
 }
 
 // ---- the world ----
@@ -281,8 +299,8 @@ return solid_at(me.x, me.y);
 void update_camera()
 {
 // Follow the player, and never show past the edge of the level.
-camera.x = clamp_d(me.x - view_width / 2, 0, level_width - view_width);
-camera.y = clamp_d(me.y - view_height / 2, 0, level_height - view_height);
+camera.x = clamp_d(me.x - view_width / 2, 0, world_width - view_width);
+camera.y = clamp_d(me.y - view_height / 2, 0, world_height - view_height);
 }
 
 void update_player()
@@ -293,7 +311,7 @@ if (vel_x != 0)
 {
 double next_x = me.x + vel_x * step_seconds;
 if (!solid_at(next_x, me.y - 1))
-me.x = clamp_d(next_x, 0, level_width);
+me.x = clamp_d(next_x, 0, world_width);
 else
 vel_x = 0;
 walk_timer++;
@@ -301,6 +319,21 @@ walk_timer++;
 else
 {
 walk_timer = 0;
+}
+
+// footsteps: one every quarter of a second while you walk on something solid
+if (vel_x != 0 and on_ground())
+{
+step_timer -= step_seconds;
+if (step_timer <= 0)
+{
+step_timer = 0.25;
+play_footstep();
+}
+}
+else
+{
+step_timer = 0;
 }
 
 // jumping: the ground gives you one, and you get max_jumps in the air before you land
@@ -328,7 +361,11 @@ if (idx >= 0)
 {
 me.y = colliders[idx].miny;
 vel_y = 0;
-if (is_falling) play_here("sounds/step.wav");
+if (is_falling)
+{
+string land = map.land_at(int(me.x));
+if (land != "") play_here(land);
+}
 is_jumping = false;
 is_falling = false;
 is_rising = false;
@@ -347,7 +384,7 @@ is_rising = true;
 }
 
 // a pit has no floor under it, so falling far enough ends the level for you
-if (me.y > level_height + 200)
+if (me.y > world_height + 200)
 hurt("You fell in a pit.");
 
 update_camera();
@@ -485,8 +522,8 @@ void load_level_1()
 {
 clear_level();
 current_level = 1;
-level_width = 1600;
-level_height = 600;
+world_width = 1600;
+world_height = 600;
 start_x = 60;
 start_y = 480;
 max_jumps = 5;
@@ -494,6 +531,12 @@ max_jumps = 5;
 // the floor, and one platform to jump onto
 add_solid(0, 1599, 500, 560);
 add_solid(500, 700, 400, 440);
+
+// what each stretch of ground is made of, from map.nvgt: the footstep changes with it
+map.resize(int(world_width));
+map.set_range(0, 1599, TILE_WOOD1);
+map.set_range(820, 1000, TILE_GRAVEL);
+map.set_range(1250, 1400, TILE_GRASS);
 
 // things to pick up
 items.insert_last(item(250, 480, "a coin"));
@@ -515,8 +558,8 @@ void load_level_2()
 {
 clear_level();
 current_level = 2;
-level_width = 1900;
-level_height = 600;
+world_width = 1900;
+world_height = 600;
 start_x = 60;
 start_y = 480;
 max_jumps = 2;
@@ -527,6 +570,12 @@ add_solid(520, 900, 500, 560);
 add_solid(1020, 1400, 500, 560);
 add_solid(1520, 1899, 500, 560);
 add_solid(700, 800, 380, 420);
+
+// a wooden floor with gravel and grass stretches
+map.resize(int(world_width));
+map.set_range(0, 1899, TILE_WOOD2);
+map.set_range(560, 880, TILE_GRAVEL);
+map.set_range(1540, 1700, TILE_GRASS);
 
 items.insert_last(item(200, 480, "a coin"));
 items.insert_last(item(760, 360, "a gem"));

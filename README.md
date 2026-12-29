@@ -34,8 +34,8 @@ LICENSE) with the credits above kept intact.
 ## What is in the box
 
 ```
-include/            one .nvgt per CAEpy .py module, plus cards, collider, dice, door, hazard
-                    and game_skeleton
+include/            one .nvgt per CAEpy .py module, plus cards, collider, dice, door, hazard,
+                    map and game_skeleton
 examples/sound_maze/ a small playable game built on the framework
 examples/game_skeleton/ the skeleton game, with its sounds
 tests/              headless checks, one selftest per library
@@ -384,8 +384,9 @@ pit to fall in, lava that kills, a door to the next level, positional sound, and
 Everything speaks and everything is a key.
 
 It is also how the libraries fit together: the solid blocks in a level are `collider.nvgt`, the
-way from level 1 to level 2 is `door.nvgt`, the lava is `hazard.nvgt`, everything you hear is
-`sound_pool.nvgt` placed where it is in the level, and the title menu is NVGT's own `menu.nvgt`.
+way from level 1 to level 2 is `door.nvgt`, the lava is `hazard.nvgt`, the ground you are walking
+on and the footstep it makes are `map.nvgt`, everything you hear is `sound_pool.nvgt` placed where
+it is in the level, and the title menu is NVGT's own `menu.nvgt`.
 
 Run it from the repository root:
 
@@ -403,6 +404,9 @@ pool and a `main()`, so the whole game can be included by a test or by your own 
 3. `handle_input()` for the keys, `check_item_collisions()` and `check_enemy_collisions()` for
    what picking something up and touching something does.
 4. `say()` and `play_at()` for how it talks and how it sounds.
+5. The surfaces: each level lays them down with `map.set_range`, and the footstep changes with what
+   you are standing on. Change a range to change the floor, and the sounds are the numbered files
+   in `examples/game_skeleton/sounds/movement/`.
 
 **Keys:** left and right or A and D walk, up, W or space jumps, F1 reads the controls, F2 reads
 your health, your score, what is left and where you are, R starts the level again, 1 and 2 load a
@@ -424,6 +428,57 @@ from `start_game()`.
 gravity and the jump arc, the jump cap, walls, the camera stopping at the edges, picking things
 up, an enemy costing health once per cooldown, the door changing level, a pit costing health, the
 lava killing, and a jump playing its sound through a pool that records instead of playing.
+
+## map
+
+The level's surface grid and the sounds that come off it: one surface id per x position, and for
+each surface a folder of numbered footstep files under `sounds/movement/`, plus landing, turning
+and wall sounds. It needs nothing but `file_exists`.
+
+- Surface ids: `TILE_GRASS`, `TILE_GRAVEL`, `TILE_WOOD1`, `TILE_WOOD2`, and `TILE_COUNT`.
+- `game_map`, of which the module keeps one called `map`: `resize(width, height)`,
+  `initialize(tile)`, `get_tile(x)`, `set_tile(x, tile)`, `set_range(from_x, to_x, tile)`,
+  `in_bounds(x)`, `folder_at(x)`, `footstep_path(x, index)`, `footstep_at(x)`, `footstep_count(x)`,
+  `land_at(x)`, `fall_at(x, variants)`, `turn_sound()` and `wall_sound()`.
+- `get_tile_folder(tile)` maps a surface to its folder, and `get_how_many_footsteps(tile)` to how
+  many numbered files it cycles through.
+
+What it does, including the quirks it keeps on purpose:
+
+- A tile outside the grid reads as grass and cannot be set; `set_tile` refuses a surface id that is
+  not one of the four.
+- `set_range` includes both ends and swaps reversed ends, so `set_range(9, 7, tile)` fills 7, 8 and 9.
+- Grass cycles through six footstep variants while the other three cycle through eight. All four
+  folders ship eight numbered files, so grass 7 and 8 are never played. That is how the original
+  was, it is not a bug, and it is left alone.
+- `footstep_count` answers eight for any tile above zero, valid surface or not. `footstep_path` is
+  what returns an empty string when the surface has no folder, so a caller can skip the play.
+- `fall_at` only offers a path when the file is really there, so gravel, which ships no fall files,
+  gives an empty string and the caller falls back to the landing sound.
+
+```
+#include "map.nvgt"
+
+void main() {
+	map.resize(40);
+	map.set_range(0, 20, TILE_WOOD1);
+	map.set_range(21, 39, TILE_GRAVEL);
+	print(map.footstep_path(5, 1));    // sounds/movement/wood1/1.ogg
+	print(map.footstep_path(30, 1));   // sounds/movement/gravel/1.ogg
+	print(map.land_at(5));             // sounds/movement/wood1/land.ogg
+}
+```
+
+**Two things to know before including it.** The module declares the globals `get_level_width` and
+`get_level_height` as read-only properties, and in this NVGT build that reserves the names
+`level_width` and `level_height` for the whole script: a game with its own variables by those names
+gets "The property has no set accessor". The skeleton calls its own `world_width` and `world_height`
+for exactly that reason. And the one local in `set_range` that was called `any` is now `any_set`,
+because `any` is a reserved word in this build; nothing else about the function changed.
+
+`tests/map_selftest.nvgt` checks the defaults, the refusals, the ranges, every folder and path, the
+six-against-eight quirk, the variant bounds, the empty answers, and the one fall sound that is
+really on disk, using a fixture file under `tests/sounds/`. It runs headless in CI with the others.
 
 ## Building
 
