@@ -8,6 +8,11 @@ and is not driven here; the demo beside it does that.
 */
 #include "dynamic_menu_pro.nvgt"
 
+// Returns straight away, so a menu can be started and stopped here without a key press.
+int stop_immediately(dynamic_menu_pro@ menu, string data) {
+	return 7;
+}
+
 int passed = 0;
 int failed = 0;
 
@@ -128,6 +133,19 @@ void main() {
 	// the two hooks a game replaces
 	check("the text hook passes text through when it is empty", dmp_translate("Some text") == "Some text");
 	check("the sound hook passes a name through when it is empty", dmp_fn("sounds/x.ogg") == "sounds/x.ogg");
+
+	// A menu of spoken items has to start and stop on a machine with no audio device. The sound the
+	// menu plays its own files through used to be made up front, and making one throws where there is
+	// no device, so the menu could not start at all. It is made on first use now.
+	dynamic_menu_pro runner;
+	runner.speech_output = 1;
+	runner.add_item_tts("one");
+	runner.add_item_tts("two");
+	runner.set_callback(@stop_immediately, "stop");
+	int result = runner.run_extended("", false, 1, true);
+	check("a menu of spoken items runs and stops with no audio device", result == 7);
+	check("and is not running afterwards", !runner.is_running());
+	check("and nothing was created for it to play through", @runner.menu_sound == null);
 
 	print(passed + " checks passed, " + failed + " failed.");
 	if(failed == 0) print("ALL CHECKS PASSED");

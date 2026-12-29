@@ -460,13 +460,14 @@ menu.wrap = true;
 int choice = menu.run_extended("Main menu", true, 1, true);
 ```
 
-`tests/dynamic_menu_pro_selftest.nvgt` runs 48 checks and needs no window, no key press and no audio
+`tests/dynamic_menu_pro_selftest.nvgt` runs 51 checks and needs no window, no key press and no audio
 device: the item list and its names, the letter from a filename, from text, from a given key and
 from no text at all, the activate flag and the letter round trip through the menu's own arrays, `reset(true)`
 clearing the sounds and the three flags it used to leave, a partial reset keeping the settings, the pan mapping at one item and at five, the sound guard on an
 empty name, a missing file and a file that is there, an inert fader, and the speech mode and hook
-setters. What it cannot check is the menu loop itself, which needs keys, and any actual speech or
-sound, which needs a device.
+setters, and a menu of spoken items starting and stopping on a machine with no audio device at all.
+What it cannot check is the menu loop's key handling, which needs keys, and any actual speech or sound,
+which needs a device.
 
 ## events_and_parcers
 

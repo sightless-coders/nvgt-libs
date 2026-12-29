@@ -148,6 +148,7 @@ class dynamic_menu_pro {
 	// and one of them reads menu_position to find out where the player is while the menu is up.
 	tts_voice@ tts_handle;
 	sound@ sound_handle;
+	sound@ menu_sound = null;
 	menu_callback@ callback_handle;
 	string callback_data;
 	bool running;
@@ -401,6 +402,7 @@ class dynamic_menu_pro {
 		if(@music != null) music.stop();
 		@tts_handle = null;
 		@sound_handle = null;
+		@menu_sound = null;
 		@callback_handle = null;
 		callback_data = "";
 		return true;
@@ -430,17 +432,16 @@ class dynamic_menu_pro {
 		bool initial = auto_speak_first;
 		bool speak_item = false;
 
+		// The intro: a sound file, or speech. The sound is made here, and only here, because making
+		// one throws on a machine with no audio device: a menu of spoken items must be able to start
+		// where a sound cannot be made at all.
 		sound@ internal_sound;
-		if(@sound_handle == null) {
-			sound temp_sound;
-			@internal_sound = temp_sound;
-		} else @internal_sound = sound_handle;
-
-		// The intro: a sound file, or speech.
 		if(!intro.is_empty()) {
 			if(is_intro_tts) {
 				say(intro, true);
 			} else {
+				@internal_sound = get_internal_sound();
+				if(@internal_sound == null) return -1;
 				if(!internal_sound.load(dmp_fn(intro))) return -1;
 				internal_sound.play();
 			}
@@ -509,7 +510,7 @@ class dynamic_menu_pro {
 			// the intro's own finish, when it was asked to speak the first item
 			if(initial) {
 				bool finished = true;
-				if(!is_intro_tts) finished = !internal_sound.playing;
+				if(!is_intro_tts) finished = (@internal_sound == null || !internal_sound.playing);
 				if(finished) {
 					initial = false;
 					if(menu_position > 0 && item_list[menu_position - 1].is_filename) {
@@ -644,12 +645,21 @@ class dynamic_menu_pro {
 
 	// ---- helpers ------------------------------------------------------------------------------
 
+	// One sound for the menu's own playback, made the first time something is actually played. A host
+	// that hands over a sound object with set_sound_object() gets that one instead, as before.
+	sound@ get_internal_sound() {
+		if(@sound_handle != null) return sound_handle;
+		if(@menu_sound == null) @menu_sound = sound();
+		return menu_sound;
+	}
+
 	void speak_focused_item(sound@ internal_sound) {
 		if(menu_position < 1 || menu_position > item_list.length()) return;
 		dynamic_menu_item@ it = item_list[menu_position - 1];
 		string letter = get_item_letter(menu_position);
 		string secondary = (speak_letter && !letter.is_empty() ? " " + letter : "");
 		if(it.is_filename) {
+			if(@internal_sound == null) @internal_sound = get_internal_sound();
 			if(@internal_sound == null) return;
 			if(!internal_sound.load(dmp_fn(it.option))) return;
 			internal_sound.play();
