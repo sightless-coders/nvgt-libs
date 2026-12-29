@@ -1,0 +1,111 @@
+/*
+platform_map.nvgt selftest. Compile and run:
+  nvgt -I include tests/platform_map_selftest.nvgt
+No audio device is needed: the map is given no sound pool, so it builds the paths and does not play
+them.
+*/
+#include "platform_map.nvgt"
+
+int passed = 0;
+int failed = 0;
+
+void check(const string &in what, bool ok) {
+	if(ok) {
+		passed++;
+		print("PASS " + what);
+	} else {
+		failed++;
+		print("FAIL " + what);
+	}
+}
+
+void main() {
+	platform_map m;
+
+	// the rectangle itself
+	check("an empty map has nothing in it", m.count == 0);
+	check("a point on no platform has no tile", m.tile_at(1, 1) == "");
+	m.add_platform(0, 10, 0, 10, "grass");
+	check("one platform was added", m.count == 1);
+	check("a point inside it has its tile", m.tile_at(5, 5) == "grass");
+	check("its own corner counts as inside", m.tile_at(0, 0) == "grass");
+	check("the far corner counts as inside", m.tile_at(10, 10) == "grass");
+	check("a point outside has no tile", m.tile_at(11, 5) == "");
+	check("and the same goes the other way", m.tile_at(-1, 5) == "");
+
+	// a coordinate that reprints differently must not move the tile: the old code rebuilt the line
+	// and measured it, so 1.0 against 1 trimmed mid-field
+	platform_map rounded;
+	rounded.add_platform(1.0, 2.0, 1.0, 2.0, "stone");
+	check("a platform written with a decimal point still answers", rounded.tile_at(1.5, 1.5) == "stone");
+
+	// two platforms, the first one winning where they overlap, as the original did
+	platform_map two;
+	two.add_platform(0, 10, 0, 10, "grass");
+	two.add_platform(5, 15, 5, 15, "gravel");
+	check("the first platform in the list wins an overlap", two.tile_at(7, 7) == "grass");
+	check("the second is still reachable outside it", two.tile_at(12, 12) == "gravel");
+
+	// walls, and the ordering bug: "wallbuilding" contains "wall"
+	check("a wall is a wall", m.is_wall("wall"));
+	check("a wallbuilding is a wall", m.is_wall("wallbuilding"));
+	check("grass is not", !m.is_wall("grass"));
+	check("a wall building bumps with its own sound", m.bump_sound_for("wallbuilding") == "sounds/map/tiles/wallbuilding/bump.ogg");
+	check("a plain wall bumps with the wall sound", m.bump_sound_for("wall") == "sounds/map/tiles/wall/bump.ogg");
+	check("a floor has no bump sound", m.bump_sound_for("grass") == "");
+
+	// the step sound path
+	m.step_variants = 1;
+	check("the step sound follows the tile", m.step_sound_for("grass") == "sounds/map/tiles/grass/grassstep1.ogg");
+	check("there is no step sound for no tile", m.step_sound_for("") == "");
+	m.tiles_root = "custom/tiles/";
+	check("the root can be moved", m.step_sound_for("wood") == "custom/tiles/wood/woodstep1.ogg");
+	m.tiles_root = "sounds/map/tiles/";
+	m.step_variants = 5;
+
+	// bouncing off a wall in each direction
+	double x = 5;
+	double y = 5;
+	m.bounce("east", x, y);
+	check("east pushes back the way it came", x == 4 && y == 5);
+	m.bounce("west", x, y);
+	check("west pushes the other way", x == 5);
+	m.bounce("north", x, y);
+	check("north moves up the y axis", x == 5 && y == 4);
+	m.bounce("south", x, y);
+	check("south moves down it", x == 5 && y == 5);
+	m.bounce("somewhere else", x, y);
+	check("a facing that is not a direction moves nothing", x == 5 && y == 5);
+
+	// a step on a floor, and a step into a wall, with no sound pool
+	platform_map walking;
+	walking.add_platform(0, 10, 0, 10, "grass");
+	walking.add_platform(20, 30, 0, 10, "wall");
+	double px = 5;
+	double py = 5;
+	check("a step on the floor reports the tile", walking.play_step(px, py, "east") == "grass");
+	check("and does not move the player", px == 5 && py == 5);
+	px = 25;
+	py = 5;
+	check("a step into a wall reports the wall", walking.play_step(px, py, "east") == "wall");
+	check("and pushes the player back", px == 24 && py == 5);
+	px = 99;
+	py = 99;
+	check("a step off the map reports no tile", walking.play_step(px, py, "east") == "");
+	check("and does not move the player", px == 99 && py == 99);
+
+	// clearing, so a second level does not have to be appended to the first
+	check("the map has platforms before clearing", walking.count == 2);
+	walking.clear();
+	check("clearing empties it", walking.count == 0 && walking.tile_at(5, 5) == "");
+
+	// the original's free functions over the default map
+	clear_map();
+	create_platform(0, 10, 0, 10, "gravel");
+	check("create_platform adds to the default map", gt(5, 5) == "gravel");
+	clear_map();
+	check("clear_map empties the default map", gt(5, 5) == "");
+
+	print(passed + " checks passed, " + failed + " failed.");
+	if(failed == 0) print("ALL CHECKS PASSED");
+}

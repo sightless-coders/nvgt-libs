@@ -1,0 +1,153 @@
+/* platform_map.nvgt - a map made of rectangles, each with a tile type, that answers what tile is at
+ * a point, what step sound belongs there, and where a wall pushes you back to.
+ *
+ * This is the 45-line map that shipped inside a platformer, with the same idea and the same tile
+ * layout: each platform is a rectangle (min x, max x, min y, max y, type) stored as a colon-joined
+ * string, and a point is looked up against every rectangle in turn.
+ *
+ * The original was four free functions and a global string array, and it read three globals out of
+ * its game: the player's x and y (me), the direction it was facing (facing), and a sound_pool
+ * called p. A module cannot have those, so they are arguments and members now:
+ *
+ *   - the map itself is a class, so a game can have more than one;
+ *   - the sound pool is a constructor argument, and nothing is played when it is null;
+ *   - the player's position and facing are passed in, and bounce() moves the values you give it;
+ *   - the sound path is a member (tiles_root), because sounds/map/tiles/<tile>/<tile>step<n>.ogg is
+ *     one game's convention, not a rule.
+ *
+ * The original's function names stay as free functions over a default map, so code that called
+ * create_platform(), gt() and clear_map() still works unchanged. playstep() and bounce() could not
+ * keep their names, because they took the player and the pool out of the host game's globals; they
+ * are play_step(x, y, facing) and bounce(facing, x, y) on the map now.
+ *
+ * Two bugs fixed, both of which changed behaviour:
+ *   - bounce() tested for facing "eest", a typo for "east", so walking into a wall facing east did
+ *     nothing at all.
+ *   - playstep() tested for "wall" before "wallbuilding", and "wallbuilding" contains "wall", so the
+ *     wallbuilding branch could never run: a wallbuilding tile played the ordinary wall bump. The
+ *     specific test comes first now. This is the substring-before-prefix trap: when one needle is a
+ *     prefix of another, the longer test has to come first.
+ * Also: tile_at() reads the tile out of the split fields instead of rebuilding the line and
+ * measuring it (a coordinate that reprints differently, 1.0 against 1, used to trim mid-field), a
+ * point that is on no platform plays no sound at all instead of asking for a file with an empty tile
+ * name, and clear() exists so a second level does not have to be appended to the first.
+ */
+
+#include "sound_pool.nvgt"
+
+class platform_map {
+	// Where the step sounds live. The default is the layout the original game used.
+	string tiles_root = "sounds/map/tiles/";
+	// How many numbered step sounds a tile folder has: step1.ogg up to this number.
+	int step_variants = 5;
+	// Nothing is played when this is null, which is what lets the map be tested without an audio
+	// device.
+	sound_pool@ pool;
+
+	private string[] platforms;
+
+	platform_map(const string &in tiles_root = "sounds/map/tiles/", sound_pool@ pool = null) {
+		this.tiles_root = tiles_root;
+		@this.pool = @pool;
+	}
+
+	// Empties the map, so a second level does not have to be appended to the first.
+	void clear() {
+		platforms.resize(0);
+	}
+
+	int get_count() const property {
+		return int(platforms.length());
+	}
+
+	// Adds a rectangle. The type is the tile name: it is both what tile_at() returns and the folder
+	// name under tiles_root, as in the original.
+	int add_platform(double minx, double maxx, double miny, double maxy, const string &in ptype) {
+		platforms.insert_last("platform:" + minx + ":" + maxx + ":" + miny + ":" + maxy + ":" + ptype);
+		return int(platforms.length());
+	}
+
+	// The tile type at a point, or "" when the point is on no platform.
+	string tile_at(double x, double y) const {
+		for(uint i = 0; i < platforms.length(); i++) {
+			string[]@ p = platforms[i].split(":", false);
+			if(p[0] == "platform" && p.length() > 5) {
+				double a = parse_double(p[1]); // minimum x
+				double b = parse_double(p[2]); // maximum x
+				double c = parse_double(p[3]); // minimum y
+				double d = parse_double(p[4]); // maximum y
+				if(x >= a && x <= b && y >= c && y <= d) return p[5];
+			}
+		}
+		return "";
+	}
+
+	// A tile that stops the player. "wallbuilding" has to be tested before "wall", which it contains.
+	bool is_wall(const string &in tile) const {
+		return tile.find("wallbuilding") != -1 || tile.find("wall") != -1;
+	}
+
+	// The sound file for a step on this tile, or "" when there is no tile to step on.
+	string step_sound_for(const string &in tile) const {
+		if(tile.is_empty()) return "";
+		return tiles_root + tile + "/" + tile + "step" + random(1, step_variants) + ".ogg";
+	}
+
+	// The sound for walking into a wall on this tile.
+	string bump_sound_for(const string &in tile) const {
+		if(tile.find("wallbuilding") != -1) return tiles_root + "wallbuilding/bump.ogg";
+		if(tile.find("wall") != -1) return tiles_root + "wall/bump.ogg";
+		return "";
+	}
+
+	// Where a wall pushes a player who walked into it from the direction given. Returns the position
+	// to move to; a facing that is not one of the four directions leaves the position alone.
+	void bounce(const string &in facing, double &inout x, double &inout y) const {
+		if(facing == "west") x += 1;
+		else if(facing == "east") x -= 1;
+		else if(facing == "south") y += 1;
+		else if(facing == "north") y -= 1;
+	}
+
+	// One step: look up the tile, play the bump and push the player back if it is a wall, otherwise
+	// play the step sound. Returns the tile that was stepped on, which is "" off the map.
+	string play_step(double &inout x, double &inout y, const string &in facing) {
+		string tile = tile_at(x, y);
+		if(tile.is_empty()) return "";
+		if(is_wall(tile)) {
+			if(@pool != null) {
+				string bump = bump_sound_for(tile);
+				if(!bump.is_empty()) pool.play_stationary(bump, false);
+			}
+			bounce(facing, x, y);
+			return tile;
+		}
+		if(@pool != null) {
+			string step = step_sound_for(tile);
+			if(!step.is_empty()) pool.play_stationary(step, false);
+		}
+		return tile;
+	}
+}
+
+/* ---- the original's names, over one default map ---------------------------------------------- */
+
+platform_map@ default_platform_map = null;
+
+platform_map@ get_default_platform_map() {
+	if(@default_platform_map == null) @default_platform_map = platform_map();
+	return default_platform_map;
+}
+
+void create_platform(double minx, double maxx, double miny, double maxy, const string &in ptype) {
+	get_default_platform_map().add_platform(minx, maxx, miny, maxy, ptype);
+}
+
+string gt(double x, double y) {
+	if(@default_platform_map == null) return "";
+	return default_platform_map.tile_at(x, y);
+}
+
+void clear_map() {
+	if(@default_platform_map != null) default_platform_map.clear();
+}

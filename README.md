@@ -38,7 +38,7 @@ include/            one .nvgt per CAEpy .py module, plus achievement, audioutils
                     collider,
                     dice, dlg_seens, door, downloader, events_and_parcers, grid_cursor, hip,
                     joystick_helpers,
-                    game_object, hazard, map, music_system, scoreboard, wall_tones,
+                    game_object, hazard, map, music_system, platform_map, scoreboard, wall_tones,
                     weapons, weapons_simple and game_skeleton
 examples/sound_maze/ a small playable game built on the framework
 examples/game_skeleton/ the skeleton game, with its sounds
@@ -847,6 +847,57 @@ from `start_game()`.
 gravity and the jump arc, the jump cap, walls, the camera stopping at the edges, picking things
 up, an enemy costing health once per cooldown, the door changing level, a pit costing health, the
 lava killing, and a jump playing its sound through a pool that records instead of playing.
+
+## platform_map
+
+A map made of rectangles, each with a tile type, that answers what tile is at a point, what step
+sound belongs there, and where a wall pushes you back to. This is the map that shipped inside a
+platformer, with the same idea and the same tile layout.
+
+- `platform_map(tiles_root = "sounds/map/tiles/", pool = null)`: the sound root is a member because
+  `sounds/map/tiles/<tile>/<tile>step<n>.ogg` is one game's convention, and nothing is played when
+  the pool is null, which is what lets the whole thing be tested without an audio device.
+- `add_platform(minx, maxx, miny, maxy, type)`, `count`, `clear()`.
+- `tile_at(x, y)`: the type of the first rectangle containing the point, or `""`.
+- `is_wall(tile)`, `bump_sound_for(tile)`, `step_sound_for(tile)` (with `step_variants`, 5 by
+  default, choosing the numbered file).
+- `bounce(facing, x, y)`: moves the coordinates you give it.
+- `play_step(x, y, facing)`: looks up the tile, plays the bump and pushes the player back if it is a
+  wall, otherwise plays the step sound, and returns the tile.
+
+The original was four free functions over a global array, and it read three globals out of its game:
+the player's position (`me`), the direction it was facing, and a `sound_pool` called `p`. A module
+cannot have those, so the map is a class, the pool is a constructor argument, the position and facing
+are passed in, and the sound root is configurable.
+
+The original's names stay as free functions over one default map, so code that called
+`create_platform()`, `gt()` and `clear_map()` works unchanged. `playstep()` and `bounce()` could not
+keep their names, because they took the player and the pool out of the host game's globals; they are
+`play_step(x, y, facing)` and `bounce(facing, x, y)` on the map now.
+
+Two behaviour bugs fixed:
+
+- `bounce()` tested for facing `"eest"`, a typo for `"east"`, so walking into a wall while facing
+  east did nothing at all.
+- `playstep()` tested for `"wall"` before `"wallbuilding"`, and `"wallbuilding"` contains `"wall"`,
+  so the wallbuilding branch could never run: a wallbuilding tile played the ordinary wall bump. The
+  specific test comes first now. The general shape is worth knowing: when one needle is a prefix of
+  the other, the longer test has to come first or the specific branch is dead.
+
+Also: `tile_at()` reads the tile out of the split fields instead of rebuilding the line and measuring
+it, so a coordinate that reprints differently (`1.0` against `1`) cannot trim mid-field; a point on
+no platform plays no sound instead of asking for a file with an empty tile name; and `clear()` exists
+so a second level does not have to be appended to the first.
+
+This is not `map.nvgt`. That one is a one-dimensional surface grid, an array of tile ids one per x
+position, recovered verbatim from its game. This one is two-dimensional rectangles with a wall
+concept. They answer different questions and neither replaces the other.
+
+`tests/platform_map_selftest.nvgt` covers 35 checks: the rectangle boundaries, a decimal coordinate,
+overlapping platforms and which one wins, wall and wallbuilding detection and their two bump sounds,
+the step sound path and a moved root, all four bounce directions and a facing that is not one, a step
+on the floor, into a wall and off the map, clearing, and the original's free functions. It needs no
+audio device: the map is given no pool.
 
 ## map
 
