@@ -1,0 +1,16 @@
+/* Bytes as something a person can hear: "1.5 MB", "1024 KB", "0 B".
+ *
+ * The size is a double, not a float. A float holds 24 bits of mantissa, so it cannot tell one
+ * byte from the next above about 16 MB, and a 1 GB file read through a float comes out as
+ * exactly 1 GB when it is a byte short. Nothing else changed from the original.
+ */
+string readable_size(double bytes, int precision = 2)
+{
+	string[] unit = {"B", "KB", "MB", "GB", "TB", "PB"};
+	int i = 0;
+	while (bytes >= 1024 and i < int(unit.length()) - 1) {
+		bytes /= 1024.0;
+		i++;
+	}
+	return round(bytes, precision) + " " + unit[i];
+}

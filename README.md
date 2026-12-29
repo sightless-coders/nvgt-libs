@@ -295,50 +295,67 @@ nothing presses keys.
 
 ## downloader
 
-Download a file to disk with spoken progress, the same way a blind user needs it: the
-percentage on demand, the sizes on demand, beeps that rise with progress, and escape to cancel.
+Download a file to disk with spoken progress, the way a blind user needs it: the percentage and
+the sizes on demand, beeps that rise with progress, and escape to cancel.
 
-- `dl_file(url, disk_file, quiet=false, msg=..., timeout=0)`: runs the download and returns what
-  happened. `"finished"` only when the server answered with a 2xx status. `"failed: no
-  response"` when the request never got an answer, `"failed: HTTP <code>"` when the server
-  answered with an error status, `"timeout"` when the optional timeout in seconds ran out (0,
-  the default, means no timeout), `"canceled"` when escape was pressed.
-- Keys while it runs: space speaks the percentage, `1` the file size, `2` how much is
-  downloaded, `3` how much is left, `m` mutes or unmutes the beeps, `h` repeats the help.
-- `beep_percentage(percent)`: a short triangle blip whose pitch rises with the percentage, from
-  110 Hz to 1760 Hz. The blip is built once and pitched, not rebuilt for every step.
+Nothing beyond the engine and a speaker is needed. The transfer is NVGT's own `http` class, the
+beeps come from `tone_synth`, and speech is `speech.nvgt`'s `speak`. The earlier version of this
+module needed the nvgt_curl plugin and audioutils; that dependency is gone.
 
-It needs two things from the host: the **nvgt_curl** plugin, which is what provides
-`internet_request`, and a speaker. Speech goes through `dl_say`, which defaults to
-`screen_reader_speak`; a host with its own speak function wires it in a line:
-`dl_say = @my_speak;`. `audioutils.nvgt` is included by the module for the beeps.
+- `download_file(url, filename, quiet=false, msg=..., s=false)` runs the download and returns what
+  happened: `"finished"`, `"canceled"`, `"redirect"`, `"no_response"` or `"request_error"`.
+- Keys while it runs: space speaks the percentage and the sizes, `1` the file size, `2` how much
+  is downloaded, `3` how much is left, `m` mutes or unmutes the beeps, `h` repeats the help,
+  escape cancels.
+- `readable_size(bytes, precision=2)`: `"1.5 MB"`, `"1024 KB"`, `"0 B"`.
+- `set_speech_interrupt(flag)`: sets the default interrupt flag for the speech this module makes.
 
 ```
 #include "downloader.nvgt"
 
 void main() {
-	plugin_load("nvgt_curl");
-	string result = dl_file("https://example.com/thing.zip", "thing.zip", false, "", 300);
-	if (result != "finished")
-		screen_reader_speak("Download did not finish: " + result, true);
+	show_window("Example downloader");
+	string status = download_file("https://example.com/thing.zip", "thing.zip");
+	if (status != "finished" and file_exists("thing.zip"))
+		file_delete("thing.zip");
 }
 ```
 
-What changed from the original: the `adsr_envelope` call passed the sample rate in the curve's
-position, so the blip was shaped by a curve of 48000 and rendered at 44100; it passes both
-now. A completed request used to return `"finished"` whatever had happened, so a bad URL or a
-refused connection reported as a finished download; the status code decides now. The
-remaining-size line rounded megabytes and kilobytes differently, so it could come out negative
-and fractional; the bytes are subtracted first and formatted the same way as the others. There
-was no overall timeout, so a stalled transfer with nobody at the keyboard hung for ever; there
-is an optional one. And the beeps built a new sound for every percent step, up to a hundred
-created and destroyed in one download; one blip is built and pitched now.
+**The status codes.** `2xx` is a finished download. `3xx` is `"redirect"`: the http class hands
+back the redirect rather than following it, so the request ended without the file. That is not a
+success and it is not the server's fault either, so it gets its own status instead of being
+lumped in with a failure. `0`, which is what a refused connection or a name that does not resolve
+gives, is `"no_response"`. Anything else, including a 1xx, is `"request_error"`.
 
-`tests/downloader_selftest.nvgt` covers the size text, the remaining text and the pitch
-mapping, all of which are pure functions. It cannot cover a real download, the keys, the speech
-or the beeps: `internet_request` comes from the plugin, which is not present in CI, and
-creating a sound needs an audio device. The selftest defines that class's documented shape so
-the module still compiles there.
+**Two limits, deliberately not fixed blind:**
+
+- **The whole body is held in memory** and written to disk once at the end, so the memory cost is
+  the file's size. That is fine for the sizes this is used for and would need streaming for a
+  large file.
+- **Every size readout comes from `response_headers.content_length`.** A chunked response with no
+  content length reports zero bytes, so the sizes read `0 B` and the percentage has nothing to
+  work from. That is the header being absent, not the progress code being broken.
+- One download at a time: the http object, the status and the two synths are globals, as he wrote
+  them.
+
+What changed from his version: escape set `"canceled"` and then returned an empty string, so a
+caller never saw the cancellation and his own example's cleanup never ran, leaving the partial
+file on disk; it returns the status now. `check_status` treated every code of 300 or more as an
+error, which would have called a redirect a failure; the mapping is a pure function,
+`status_for_code`, with its own `"redirect"` status. The completion line was spoken without the
+interrupt flag, so it always cut the speaker off even when the caller asked for quiet; it uses
+the caller's flag throughout. `download_status` is global, so a second call inherited whatever
+the first left; it is cleared at the top. `check_status` also took the speech-interrupt flag as
+its "be quiet" flag, so asking for interruptible speech silenced the error too; the two are
+separate arguments now. And `readable_size` took a `float`, which cannot tell one byte from the
+next above about 16 MB and reports a byte short of a gigabyte as exactly a gigabyte; it takes a
+`double` now.
+
+`tests/downloader_selftest.nvgt` covers `readable_size` across every unit and at the boundaries
+between them, and the whole status mapping. It cannot cover a real download, the keys, the speech
+or the beeps: a real download needs a network and a server, and creating a sound needs an audio
+device. The http class is never given a URL in the test, which is why the status mapping is a
+pure function.
 
 ## dice
 

@@ -1,0 +1,39 @@
+/* What a response status code means for a download.
+ *
+ * 2xx is a finished download. 3xx is a redirect: the request ended without the file, because
+ * the http class hands back the redirect rather than following it, so it is not a success and
+ * it is not a server error either. Lumping it in with a failure would hide a URL that has
+ * moved behind an error that looks like the server's fault, so it gets its own status and its
+ * own word.
+ *
+ * 0 is no response at all, which is what a refused connection or a host that does not resolve
+ * gives. Anything else, including a 1xx that should never be the final answer, is a request
+ * error.
+ */
+string status_for_code(int code) {
+	if (code >= 200 and code < 300) return "finished";
+	if (code >= 300 and code < 400) return "redirect";
+	if (code == 0) return "no_response";
+	return "request_error";
+}
+
+/* Reads the current status and, when the request has ended badly, says so and stops it.
+ * `quiet` silences the speech, `interrupt` is the caller's speech interrupt flag: they are
+ * different things, and passing the interrupt flag as "be quiet" meant a caller asking for
+ * interruptible speech also silenced the error. */
+void check_status(bool quiet=false, bool interrupt=false)
+{
+	if (downloader is null) return;
+	if (downloader.running) return;
+	int code = downloader.status_code;
+	if (code == 0 and !downloader.complete) return;
+	string status = status_for_code(code);
+	if (status == "finished") return;
+	download_status = status;
+	if (!quiet) {
+		if (status == "redirect") speak("The download was redirected and did not finish. Error code: " + code, interrupt);
+		else if (status == "no_response") speak("The download failed. The server did not answer.", interrupt);
+		else speak("The download failed. Error code: " + code, interrupt);
+	}
+	downloader.reset();
+}

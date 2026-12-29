@@ -1,0 +1,31 @@
+void beep(double frequency, int ms = 40, int waveform = 3, double v=-6)
+{
+	beep_synth.reset();
+	beep_synth.waveform_type = waveform;
+	beep_synth.set_edge_fades(0, 0);
+	beep_synth.freq_ms(frequency, ms);
+		beep_synth.volume=v;
+	sound@ new_sound = beep_synth.write_wave_sound();
+	beep_synth.reset();
+	if (new_sound is null) return;
+	@beep_sound = new_sound;
+	beep_sound.play();
+}
+				void beep_percentage(double val, double vol=-10, int wave_form=3)
+{
+	val = floor(val + 0.5);
+	if (val < 0) val = 0;
+	if (val > 100) val = 100;
+	double freq = 110.0 * pow(2.0, val / 25.0);
+	progress_synth.reset();
+	progress_synth.volume=vol;
+	progress_synth.waveform_type = wave_form;
+	progress_synth.set_edge_fades(0, 0);
+	progress_synth.freq_ms(freq, 40);
+	sound@ new_sound = progress_synth.write_wave_sound();
+	progress_synth.reset();
+	if (new_sound is null) return;
+	@progress_sound = new_sound;
+	progress_sound.play();
+//	}
+}

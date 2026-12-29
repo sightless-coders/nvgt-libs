@@ -1,23 +1,13 @@
 // downloader_selftest.nvgt - headless checks for the downloader.
 // Run with: nvgt -I include tests/downloader_selftest.nvgt
 //
-// internet_request comes from the nvgt_curl plugin, which is not present here, so this file
-// defines the same shape (url and file constructor, complete, download_percent, download_size,
-// bytes_downloaded, status_code, taken from NVGT's own documentation) before including the
-// library. That lets the file compile and lets the parts that do not touch the network be run.
+// What is covered: readable_size across every unit and at the boundaries between them, and the
+// mapping from a status code to a download status.
+//
 // What is NOT covered and is not claimed: any real download, the keys, the speech and the beeps.
-// A real download needs the plugin and a network, and creating a sound needs an audio device,
-// which this machine does not have.
-class internet_request {
-	internet_request(const string&in url, const string&in file) {}
-	bool complete = false;
-	bool in_progress = true;
-	double download_percent = 0;
-	double download_size = 0;
-	double bytes_downloaded = 0;
-	int status_code = 0;
-}
-
+// A real download needs a network and a server, and creating a sound needs an audio device,
+// which this machine does not have. The http class is never given a URL here: the status
+// mapping is a pure function so it can be checked without one.
 #include "../include/downloader.nvgt"
 
 int failures = 0;
@@ -36,31 +26,42 @@ void check_text(string name, string got, string want) {
 }
 
 void main() {
-	// the size text, the same rounding on both halves every time
-	check_text("nothing downloaded", dl_size_text(0), "0 MB (0 KB)");
-	check_text("one megabyte", dl_size_text(1048576), "1 MB (1024 KB)");
-	check_text("one and a half megabytes", dl_size_text(1572864), "1.5 MB (1536 KB)");
-	check_text("a few kilobytes", dl_size_text(2048), "0 MB (2 KB)");
-	check_text("a negative size is not negative", dl_size_text(-5), "0 MB (0 KB)");
+	// readable_size: bytes, and the boundary into each unit
+	check_text("no bytes", readable_size(0), "0 B");
+	check_text("one byte", readable_size(1), "1 B");
+	check_text("just under a kilobyte", readable_size(1023), "1023 B");
+	check_text("exactly a kilobyte", readable_size(1024), "1 KB");
+	check_text("a kilobyte and a half", readable_size(1536), "1.5 KB");
+	check_text("just under a megabyte", readable_size(1048575), "1024 KB");
+	check_text("exactly a megabyte", readable_size(1048576), "1 MB");
+	check_text("a megabyte and a half", readable_size(1572864), "1.5 MB");
+	check_text("just under a gigabyte", readable_size(1073741823), "1024 MB");
+	check_text("exactly a gigabyte", readable_size(1073741824), "1 GB");
+	check_text("a terabyte", readable_size(1099511627776), "1 TB");
+	check_text("a petabyte", readable_size(1125899906842624), "1 PB");
+	// the last unit does not divide any further
+	check_text("beyond a petabyte stays in petabytes", readable_size(1125899906842624 * 1024.0), "1024 PB");
+	// the precision argument
+	check_text("no decimals", readable_size(1572864, 0), "2 MB");
+	check_text("three decimals", readable_size(1572864, 3), "1.5 MB");
+	// a negative size has no unit to be in and is left as it is
+	check_text("a negative size", readable_size(-5), "-5 B");
 
-	// what is left: worked out from the bytes, so it cannot go negative or fractional
-	check_text("half of one and a half megabytes left", dl_remaining_text(1572864, 786432), "0.75 MB (768 KB)");
-	check_text("more downloaded than the total leaves nothing", dl_remaining_text(1000, 2000), "0 MB (0 KB)");
-	check_text("nothing left", dl_remaining_text(1048576, 1048576), "0 MB (0 KB)");
-	check_text("all of it left", dl_remaining_text(1048576, 0), "1 MB (1024 KB)");
+	// the status mapping: what the caller gets back
+	check_text("200 is finished", status_for_code(200), "finished");
+	check_text("204 is finished", status_for_code(204), "finished");
+	check_text("299 is finished", status_for_code(299), "finished");
+	check_text("300 is a redirect, not a failure", status_for_code(300), "redirect");
+	check_text("301 is a redirect", status_for_code(301), "redirect");
+	check_text("399 is a redirect", status_for_code(399), "redirect");
+	check_text("400 is a request error", status_for_code(400), "request_error");
+	check_text("404 is a request error", status_for_code(404), "request_error");
+	check_text("500 is a request error", status_for_code(500), "request_error");
+	check_text("199 is a request error", status_for_code(199), "request_error");
+	check_text("no response at all is its own status", status_for_code(0), "no_response");
 
-	// the pitch: 110 Hz at nothing, doubling every 25 percent
-	check("no progress is 110 hertz", dl_beep_frequency(0) == 110);
-	check("a quarter is 220 hertz", dl_beep_frequency(25) == 220);
-	check("half is 440 hertz", dl_beep_frequency(50) == 440);
-	check("three quarters is 880 hertz", dl_beep_frequency(75) == 880);
-	check("the end is 1760 hertz", dl_beep_frequency(100) == 1760);
-	check("over a hundred is held at a hundred", dl_beep_frequency(140) == 1760);
-	check("below nothing is held at nothing", dl_beep_frequency(-20) == 110);
-	check("a fractional percentage rounds", dl_beep_frequency(24.6) == 220);
-
-	// the speaker hook exists and can be replaced, which is how a host supplies its own
-	check("a speaker is wired by default", dl_say !is null);
+	// the two things a caller is told about, which his example branches on
+	check("finished is the only success", status_for_code(200) == "finished" and status_for_code(301) != "finished");
 
 	print(failures == 0 ? "ALL CHECKS PASSED" : (failures + " CHECK(S) FAILED"));
 	exit(failures);

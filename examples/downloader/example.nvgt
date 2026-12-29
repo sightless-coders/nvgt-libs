@@ -1,0 +1,17 @@
+#include "downloader.nvgt"
+string url="https://nvgt.dev/downloads/nvgt_0.89.1_beta.exe";
+string disk_file="nvgt_0.89.1_beta.exe";
+	void main() {
+	show_window("Example downloader");
+	string status=download_file(url, disk_file);
+	if (status=="finished") {
+	speak("Download completed.");
+	}
+	else if (status=="canceled") {
+	speak(status);
+	if (file_exists(disk_file)) file_delete(disk_file);
+	}
+	else if (status=="request_error") {
+	if (file_exists(disk_file)) file_delete(disk_file);
+	}
+	}
