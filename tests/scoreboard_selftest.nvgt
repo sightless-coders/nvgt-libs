@@ -1,6 +1,6 @@
 // scoreboard_selftest.nvgt - headless checks for the scoreboard library.
 // Run with: nvgt -I include tests/scoreboard_selftest.nvgt
-// It writes real files under tests/tmp_scores/, so it also proves the saving and loading.
+// It writes real files under tmp_scores/, so it also proves the saving and loading.
 #include "../include/scoreboard.nvgt"
 
 int failures = 0;
@@ -31,7 +31,7 @@ void main()
 	// a run of this leaves files behind, so start from nothing
 	for (uint i = 0; i < tmp_files.length(); i++)
 	{
-		string path = "tests/tmp_scores/" + tmp_files[i];
+		string path = "tmp_scores/" + tmp_files[i];
 		if (file_exists(path))
 			file_delete(path);
 	}
@@ -52,11 +52,11 @@ void main()
 	check("set_swaps with no swaps is zero", fixed.accuracy_percent == 0.0);
 
 	// an empty board
-	scoreboard empty("tests/tmp_scores/empty.ini");
+	scoreboard empty("tmp_scores/empty.ini");
 	check("a board with no file has no scores", empty.get_score_count() == 0);
 
 	// sorting: round first, then accuracy
-	scoreboard board("tests/tmp_scores/board.ini");
+	scoreboard board("tmp_scores/board.ini");
 	board.clear_scores();
 	board.add_localscore("two", 2, 4, 2);
 	board.add_localscore("five low", 5, 10, 4);
@@ -69,7 +69,7 @@ void main()
 	check("and the lowest round last", board.local_scores[3].player_name == "one");
 
 	// a tie keeps the order it was added in, on every sort
-	scoreboard ties("tests/tmp_scores/ties.ini");
+	scoreboard ties("tmp_scores/ties.ini");
 	ties.clear_scores();
 	ties.add_localscore("first", 3, 10, 5);
 	ties.add_localscore("second", 3, 10, 5);
@@ -81,14 +81,14 @@ void main()
 	check("reloading does not move the tie", ties.local_scores[0].player_name == "first" and ties.local_scores[1].player_name == "second" and ties.local_scores[2].player_name == "third");
 
 	// the cap
-	scoreboard capped("tests/tmp_scores/capped.ini");
+	scoreboard capped("tmp_scores/capped.ini");
 	capped.clear_scores();
 	for (int i = 1; i <= 12; i++)
 		capped.add_localscore("player " + i, i, 10, i);
 	check("the default cap keeps ten", capped.get_score_count() == 10);
 	check("the cap keeps the best rounds", capped.local_scores[0].round_reached == 12 and capped.local_scores[9].round_reached == 3);
 
-	scoreboard uncapped("tests/tmp_scores/uncapped.ini");
+	scoreboard uncapped("tmp_scores/uncapped.ini");
 	uncapped.clear_scores();
 	uncapped.max_entries = 0;
 	for (int i = 1; i <= 12; i++)
@@ -96,12 +96,12 @@ void main()
 	check("a cap of zero keeps everything", uncapped.get_score_count() == 12);
 
 	// every field survives a save and a reload
-	scoreboard round_trip("tests/tmp_scores/round_trip.ini");
+	scoreboard round_trip("tmp_scores/round_trip.ini");
 	round_trip.clear_scores();
 	score_entry made("Ada", 7, 9, 4, 1798540773705592);
 	round_trip.local_scores.insert_last(made);
 	round_trip.save_scores();
-	scoreboard reloaded("tests/tmp_scores/round_trip.ini");
+	scoreboard reloaded("tmp_scores/round_trip.ini");
 	check("the reloaded board has the entry", reloaded.get_score_count() == 1);
 	check("the name survived", reloaded.local_scores[0].player_name == "Ada");
 	check("the round survived", reloaded.local_scores[0].round_reached == 7);
@@ -111,34 +111,34 @@ void main()
 	check("the correct swaps survived", reloaded.local_scores[0].correct_swaps == 4);
 
 	// a name with a tab in it would break a line based file, so it is cleaned on the way out
-	scoreboard messy("tests/tmp_scores/messy.ini");
+	scoreboard messy("tmp_scores/messy.ini");
 	messy.clear_scores();
 	messy.add_localscore("bad\tname\nhere", 2, 2, 1);
-	scoreboard messy_back("tests/tmp_scores/messy.ini");
+	scoreboard messy_back("tmp_scores/messy.ini");
 	check("a name with a tab and a line break still loads", messy_back.get_score_count() == 1);
 	check("the name's line break is gone", messy_back.local_scores[0].player_name.find("\n") < 0);
 	check("the name's tab is gone", messy_back.local_scores[0].player_name.find("\t") < 0);
 
 	// a missing file
-	scoreboard missing("tests/tmp_scores/never_written.ini");
+	scoreboard missing("tmp_scores/never_written.ini");
 	check("a missing file leaves an empty board", missing.get_score_count() == 0);
 	missing.add_localscore("first ever", 1, 1, 1);
-	check("the first score writes the file", file_exists("tests/tmp_scores/never_written.ini"));
+	check("the first score writes the file", file_exists("tmp_scores/never_written.ini"));
 
 	// a corrupt file
 	file broken;
-	broken.open("tests/tmp_scores/broken.ini", "wb");
+	broken.open("tmp_scores/broken.ini", "wb");
 	broken.write("this is not an ini file at all\n[[[\n=nothing\n\u0001\u0002\n");
 	broken.close();
-	scoreboard corrupt("tests/tmp_scores/broken.ini");
+	scoreboard corrupt("tmp_scores/broken.ini");
 	check("a corrupt file leaves an empty board", corrupt.get_score_count() == 0);
 	corrupt.add_localscore("after the mess", 2, 2, 2);
 	check("a score can be added over a corrupt file", corrupt.get_score_count() == 1);
-	scoreboard corrupt_back("tests/tmp_scores/broken.ini");
+	scoreboard corrupt_back("tmp_scores/broken.ini");
 	check("the repaired file loads", corrupt_back.get_score_count() == 1);
 
 	// is_high_score
-	scoreboard high("tests/tmp_scores/high.ini");
+	scoreboard high("tmp_scores/high.ini");
 	high.clear_scores();
 	check("an empty board takes any score", high.is_high_score(0, 0));
 	for (int i = 0; i < 10; i++)
@@ -152,11 +152,11 @@ void main()
 	check("the board had scores before clearing", high.get_score_count() > 0);
 	high.clear_scores();
 	check("clearing empties the board", high.get_score_count() == 0);
-	scoreboard high_back("tests/tmp_scores/high.ini");
+	scoreboard high_back("tmp_scores/high.ini");
 	check("clearing is saved too", high_back.get_score_count() == 0);
 
 	// the strings a menu shows
-	scoreboard shown("tests/tmp_scores/shown.ini");
+	scoreboard shown("tmp_scores/shown.ini");
 	shown.clear_scores();
 	shown.add_localscore("Sam", 4, 10, 7);
 	string line = shown.entry_text(0);
