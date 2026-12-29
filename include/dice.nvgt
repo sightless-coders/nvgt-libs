@@ -1,0 +1,492 @@
+/* dice.nvgt - comprehensive dice system for dice-based games
+ * Integrates with sound_pool for audio feedback
+ *
+ * NVGT - NonVisual Gaming Toolkit
+ * This software is provided "as-is", without any express or implied warranty.
+ */
+
+#include "sound_pool.nvgt"
+
+// Individual die class
+class die {
+    int sides;
+    int value;
+    int modifier;
+    bool locked;
+    string type; // e.g., "standard", "custom", "d20", etc.
+    
+    die(int num_sides = 6, string die_type = "standard") {
+        sides = num_sides;
+        value = 1;
+        modifier = 0;
+        locked = false;
+        type = die_type;
+    }
+    
+    int roll() {
+        if (locked) return value;
+        value = random(1, sides) + modifier;
+        if (value < 1) value = 1;
+        return value;
+    }
+    
+    string to_string() {
+        string result = "d" + sides;
+        if (modifier != 0) {
+            result += (modifier > 0 ? "+" : "") + modifier;
+        }
+        result += " (" + value + ")";
+        if (locked) result += " [LOCKED]";
+        return result;
+    }
+}
+
+// Main dice class
+class dice {
+    array<die@> hand_dice; // Dice in player's hand
+    array<die@> cup_dice;  // Dice in the cup
+    sound_pool@ pool;
+    pack_interface@ dice_pack;
+    
+    // Sound configuration
+    string roll_sound;
+    string shake_sound;
+    string add_dice_sound;
+    string remove_dice_sound;
+    string lock_dice_sound;
+    string unlock_dice_sound;
+    
+    dice(sound_pool@ sound_pool = null) {
+        @pool = sound_pool;
+        @dice_pack = null;
+        
+        // Default sound names
+        roll_sound = "dice_roll.wav";
+        shake_sound = "dice_shake.wav";
+        add_dice_sound = "dice_add.wav";
+        remove_dice_sound = "dice_remove.wav";
+        lock_dice_sound = "dice_lock.wav";
+        unlock_dice_sound = "dice_unlock.wav";
+    }
+    
+    // Cup dice management
+    bool add_cup_dice(int sides = 6, string type = "standard") {
+        die@ new_die = die(sides, type);
+        cup_dice.insert_last(@new_die);
+        play_sound(add_dice_sound);
+        return true;
+    }
+    
+    bool add_cup_dice(int count, int sides = 6, string type = "standard") {
+        for (int i = 0; i < count; i++) {
+            die@ new_die = die(sides, type);
+            cup_dice.insert_last(@new_die);
+        }
+        play_sound(add_dice_sound);
+        return true;
+    }
+    
+    bool remove_cup_dice(int index = -1) {
+        if (cup_dice.length() == 0) return false;
+        
+        if (index == -1) {
+            cup_dice.remove_last();
+        } else if (index >= 0 && index < int(cup_dice.length())) {
+            cup_dice.remove_at(index);
+        } else {
+            return false;
+        }
+        
+        play_sound(remove_dice_sound);
+        return true;
+    }
+    
+    void clear_cup_dice() {
+        cup_dice.resize(0);
+        play_sound(remove_dice_sound);
+    }
+    
+    // Hand dice management (dice moved from cup to hand)
+    bool move_dice_to_hand(int cup_index) {
+        if (cup_index < 0 || cup_index >= int(cup_dice.length())) return false;
+        
+        hand_dice.insert_last(@cup_dice[cup_index]);
+        cup_dice.remove_at(cup_index);
+        play_sound(add_dice_sound);
+        return true;
+    }
+    
+    bool move_dice_to_cup(int hand_index) {
+        if (hand_index < 0 || hand_index >= int(hand_dice.length())) return false;
+        
+        cup_dice.insert_last(@hand_dice[hand_index]);
+        hand_dice.remove_at(hand_index);
+        play_sound(add_dice_sound);
+        return true;
+    }
+    
+    // Dice modifiers
+    bool add_dice_modifier(int modifier, bool to_hand = true, int dice_index = -1) {
+        array<die@>@ target_dice = to_hand ? @hand_dice : @cup_dice;
+        
+        if (dice_index == -1) {
+            // Apply to all dice
+            for (uint i = 0; i < target_dice.length(); i++) {
+                target_dice[i].modifier += modifier;
+            }
+        } else if (dice_index >= 0 && dice_index < int(target_dice.length())) {
+            target_dice[dice_index].modifier += modifier;
+        } else {
+            return false;
+        }
+        
+        return true;
+    }
+    
+    bool remove_dice_modifier(bool to_hand = true, int dice_index = -1) {
+        array<die@>@ target_dice = to_hand ? @hand_dice : @cup_dice;
+        
+        if (dice_index == -1) {
+            // Remove from all dice
+            for (uint i = 0; i < target_dice.length(); i++) {
+                target_dice[i].modifier = 0;
+            }
+        } else if (dice_index >= 0 && dice_index < int(target_dice.length())) {
+            target_dice[dice_index].modifier = 0;
+        } else {
+            return false;
+        }
+        
+        return true;
+    }
+    
+    bool set_dice_modifier(int modifier, bool to_hand = true, int dice_index = -1) {
+        array<die@>@ target_dice = to_hand ? @hand_dice : @cup_dice;
+        
+        if (dice_index == -1) {
+            // Set for all dice
+            for (uint i = 0; i < target_dice.length(); i++) {
+                target_dice[i].modifier = modifier;
+            }
+        } else if (dice_index >= 0 && dice_index < int(target_dice.length())) {
+            target_dice[dice_index].modifier = modifier;
+        } else {
+            return false;
+        }
+        
+        return true;
+    }
+    
+    // Lock/unlock dice
+    bool lock_dice(bool to_hand = true, int dice_index = -1) {
+        array<die@>@ target_dice = to_hand ? @hand_dice : @cup_dice;
+        
+        if (dice_index == -1) {
+            for (uint i = 0; i < target_dice.length(); i++) {
+                target_dice[i].locked = true;
+            }
+        } else if (dice_index >= 0 && dice_index < int(target_dice.length())) {
+            target_dice[dice_index].locked = true;
+        } else {
+            return false;
+        }
+        
+        play_sound(lock_dice_sound);
+        return true;
+    }
+    
+    bool unlock_dice(bool to_hand = true, int dice_index = -1) {
+        array<die@>@ target_dice = to_hand ? @hand_dice : @cup_dice;
+        
+        if (dice_index == -1) {
+            for (uint i = 0; i < target_dice.length(); i++) {
+                target_dice[i].locked = false;
+            }
+        } else if (dice_index >= 0 && dice_index < int(target_dice.length())) {
+            target_dice[dice_index].locked = false;
+        } else {
+            return false;
+        }
+        
+        play_sound(unlock_dice_sound);
+        return true;
+    }
+    
+    // Rolling mechanics
+    array<int>@ roll_hand_dice() {
+        array<int> results;
+        for (uint i = 0; i < hand_dice.length(); i++) {
+            results.insert_last(hand_dice[i].roll());
+        }
+        play_sound(roll_sound);
+        return @results;
+    }
+    
+    array<int>@ roll_cup_dice() {
+        array<int> results;
+        for (uint i = 0; i < cup_dice.length(); i++) {
+            results.insert_last(cup_dice[i].roll());
+        }
+        play_sound(roll_sound);
+        return @results;
+    }
+    
+    array<int>@ roll_all_dice() {
+        array<int> results;
+        for (uint i = 0; i < hand_dice.length(); i++) {
+            results.insert_last(hand_dice[i].roll());
+        }
+        for (uint i = 0; i < cup_dice.length(); i++) {
+            results.insert_last(cup_dice[i].roll());
+        }
+        play_sound(roll_sound);
+        return @results;
+    }
+    
+    // Shaking mechanics (rolls without final result sound)
+    void shake_hand_dice(int times = 3) {
+        for (int t = 0; t < times; t++) {
+            play_sound(shake_sound);
+            wait(200);
+            for (uint i = 0; i < hand_dice.length(); i++) {
+                hand_dice[i].roll();
+            }
+        }
+    }
+    
+    void shake_cup_dice(int times = 3) {
+        for (int t = 0; t < times; t++) {
+            play_sound(shake_sound);
+            wait(200);
+            for (uint i = 0; i < cup_dice.length(); i++) {
+                cup_dice[i].roll();
+            }
+        }
+    }
+    
+    // Read dice values
+    array<int>@ read_hand_dice_values() {
+        array<int> values;
+        for (uint i = 0; i < hand_dice.length(); i++) {
+            values.insert_last(hand_dice[i].value);
+        }
+        return @values;
+    }
+    
+    array<int>@ read_cup_dice_values() {
+        array<int> values;
+        for (uint i = 0; i < cup_dice.length(); i++) {
+            values.insert_last(cup_dice[i].value);
+        }
+        return @values;
+    }
+    
+    string read_dice_summary(bool include_hand = true, bool include_cup = true) {
+        string summary = "";
+        
+        if (include_hand && hand_dice.length() > 0) {
+            summary += "Hand dice: ";
+            for (uint i = 0; i < hand_dice.length(); i++) {
+                if (i > 0) summary += ", ";
+                summary += hand_dice[i].to_string();
+            }
+            if (include_cup && cup_dice.length() > 0) summary += "\n";
+        }
+        
+        if (include_cup && cup_dice.length() > 0) {
+            summary += "Cup dice: ";
+            for (uint i = 0; i < cup_dice.length(); i++) {
+                if (i > 0) summary += ", ";
+                summary += cup_dice[i].to_string();
+            }
+        }
+        
+        return summary;
+    }
+    
+    // Calculate totals
+    int get_hand_total() {
+        int total = 0;
+        for (uint i = 0; i < hand_dice.length(); i++) {
+            total += hand_dice[i].value;
+        }
+        return total;
+    }
+    
+    int get_cup_total() {
+        int total = 0;
+        for (uint i = 0; i < cup_dice.length(); i++) {
+            total += cup_dice[i].value;
+        }
+        return total;
+    }
+    
+    int get_total() {
+        return get_hand_total() + get_cup_total();
+    }
+    
+    // Dice tray persistence
+    bool save_dice_tray(const string& filename) {
+        dictionary tray_data;
+        
+        // Save hand dice
+        array<string> hand_data;
+        for (uint i = 0; i < hand_dice.length(); i++) {
+            string die_str = hand_dice[i].sides + "," + hand_dice[i].value + "," + 
+                           hand_dice[i].modifier + "," + (hand_dice[i].locked ? "1" : "0") + 
+                           "," + hand_dice[i].type;
+            hand_data.insert_last(die_str);
+        }
+        tray_data.set("hand_dice", join(hand_data, ";"));
+        
+        // Save cup dice
+        array<string> cup_data;
+        for (uint i = 0; i < cup_dice.length(); i++) {
+            string die_str = cup_dice[i].sides + "," + cup_dice[i].value + "," + 
+                           cup_dice[i].modifier + "," + (cup_dice[i].locked ? "1" : "0") + 
+                           "," + cup_dice[i].type;
+            cup_data.insert_last(die_str);
+        }
+        tray_data.set("cup_dice", join(cup_data, ";"));
+        
+        // Save to file
+        file f;
+        if (!f.open(filename, "w")) return false;
+        f.write(tray_data.serialize());
+        f.close();
+        return true;
+    }
+    
+    bool load_dice_tray(const string& filename) {
+        file f;
+        if (!f.open(filename, "r")) return false;
+        
+        string content = f.read();
+        f.close();
+        
+        dictionary@ tray_data = deserialize(content);
+        if (@tray_data == null) return false;
+        
+        // Clear existing dice
+        hand_dice.resize(0);
+        cup_dice.resize(0);
+        
+        // Load hand dice
+        string hand_str;
+        if (tray_data.get("hand_dice", hand_str) && !hand_str.empty()) {
+            array<string>@ hand_entries = hand_str.split(";");
+            for (uint i = 0; i < hand_entries.length(); i++) {
+                array<string>@ parts = hand_entries[i].split(",");
+                if (parts.length() >= 5) {
+                    die@ new_die = die(parse_int(parts[0]), parts[4]);
+                    new_die.value = parse_int(parts[1]);
+                    new_die.modifier = parse_int(parts[2]);
+                    new_die.locked = (parts[3] == "1");
+                    hand_dice.insert_last(@new_die);
+                }
+            }
+        }
+        
+        // Load cup dice
+        string cup_str;
+        if (tray_data.get("cup_dice", cup_str) && !cup_str.empty()) {
+            array<string>@ cup_entries = cup_str.split(";");
+            for (uint i = 0; i < cup_entries.length(); i++) {
+                array<string>@ parts = cup_entries[i].split(",");
+                if (parts.length() >= 5) {
+                    die@ new_die = die(parse_int(parts[0]), parts[4]);
+                    new_die.value = parse_int(parts[1]);
+                    new_die.modifier = parse_int(parts[2]);
+                    new_die.locked = (parts[3] == "1");
+                    cup_dice.insert_last(@new_die);
+                }
+            }
+        }
+        
+        return true;
+    }
+    
+    // Export dice tray (human-readable format)
+    bool export_dice_tray(const string& filename) {
+        file f;
+        if (!f.open(filename, "w")) return false;
+        
+        f.write("# Dice Tray Export\n");
+        f.write("# Generated: " + get_TIME_STAMP() + "\n\n");
+        
+        f.write("## Hand Dice (" + hand_dice.length() + ")\n");
+        for (uint i = 0; i < hand_dice.length(); i++) {
+            f.write("Die " + (i + 1) + ": " + hand_dice[i].to_string() + 
+                   " (Type: " + hand_dice[i].type + ")\n");
+        }
+        
+        f.write("\n## Cup Dice (" + cup_dice.length() + ")\n");
+        for (uint i = 0; i < cup_dice.length(); i++) {
+            f.write("Die " + (i + 1) + ": " + cup_dice[i].to_string() + 
+                   " (Type: " + cup_dice[i].type + ")\n");
+        }
+        
+        f.write("\n## Summary\n");
+        f.write("Hand Total: " + get_hand_total() + "\n");
+        f.write("Cup Total: " + get_cup_total() + "\n");
+        f.write("Grand Total: " + get_total() + "\n");
+        
+        f.close();
+        return true;
+    }
+    
+    // Import dice tray from simple format
+    bool import_dice_tray(const string& filename) {
+        file f;
+        if (!f.open(filename, "r")) return false;
+        
+        string content = f.read();
+        f.close();
+        
+        // Simple format: each line is "location:sides:modifier:type"
+        // e.g., "hand:6:0:standard" or "cup:20:2:d20"
+        array<string>@ lines = content.split("\n");
+        
+        hand_dice.resize(0);
+        cup_dice.resize(0);
+        
+        for (uint i = 0; i < lines.length(); i++) {
+            string line = lines[i].trim_whitespace();
+            if (line.empty() || line.starts_with("#")) continue;
+            
+            array<string>@ parts = line.split(":");
+            if (parts.length() < 2) continue;
+            
+            string location = parts[0];
+            int sides = parse_int(parts[1]);
+            int modifier = parts.length() > 2 ? parse_int(parts[2]) : 0;
+            string type = parts.length() > 3 ? parts[3] : "standard";
+            
+            die@ new_die = die(sides, type);
+            new_die.modifier = modifier;
+            
+            if (location == "hand") {
+                hand_dice.insert_last(@new_die);
+            } else if (location == "cup") {
+                cup_dice.insert_last(@new_die);
+            }
+        }
+        
+        return true;
+    }
+    
+    // Utility methods
+    int get_hand_dice_count() property { return hand_dice.length(); }
+    int get_cup_dice_count() property { return cup_dice.length(); }
+    
+    void set_sound_pack(pack_interface@ p) {
+        @dice_pack = p;
+    }
+    
+    // Sound management
+    private void play_sound(const string& sound_name) {
+        if (@pool == null || sound_name.empty()) return;
+        
+        pool.play_stationary(sound_name, @dice_pack != null ? @dice_pack : null, false);
+    }
+}

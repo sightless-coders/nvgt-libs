@@ -34,7 +34,7 @@ LICENSE) with the credits above kept intact.
 ## What is in the box
 
 ```
-include/            one .nvgt per CAEpy .py module, plus cards.nvgt and collider.nvgt
+include/            one .nvgt per CAEpy .py module, plus cards.nvgt, collider.nvgt and dice.nvgt
 examples/sound_maze/ a small playable game built on the framework
 tests/              headless checks, one selftest per library
 ```
@@ -156,6 +156,66 @@ void main() {
 
 `tests/collider_selftest.nvgt` checks it with a pool that records instead of playing, so it
 runs headless in CI with the other selftests.
+
+## dice
+
+A dice system for dice-based games: one die, and a tray of dice kept in a hand and a cup,
+with rolling, modifiers, locks, sound and saving.
+
+- `die`: `sides`, `value`, `modifier`, `locked` and `type`, and `roll()`. A roll is
+  `random(1, sides) + modifier` and never goes below 1. A locked die hands back its value
+  without rolling. `to_string()` reads `d6+2 (5)`, with `[LOCKED]` on a locked die.
+- `dice`: the tray. `hand_dice` and `cup_dice` are its two lists of `die@`.
+  - Adding and removing: `add_cup_dice(count, sides, type)`, `remove_cup_dice(index)` (-1
+    takes the last), `clear_cup_dice`, and `move_dice_to_hand(index)` /
+    `move_dice_to_cup(index)`, which move the same die between the two lists.
+  - Modifiers: `add_dice_modifier`, `set_dice_modifier` and `remove_dice_modifier`, each
+    taking `to_hand` and an optional `dice_index`, where -1 means every die in that list.
+  - Locks: `lock_dice` and `unlock_dice`, with the same two arguments.
+  - Rolling: `roll_hand_dice`, `roll_cup_dice` and `roll_all_dice`, which return the values
+    they rolled, and `shake_hand_dice(times)` / `shake_cup_dice(times)`, which roll with a
+    shake sound and a 200 ms pause between shakes.
+  - Reading: `read_hand_dice_values`, `read_cup_dice_values`, `read_dice_summary`,
+    `get_hand_total`, `get_cup_total`, `get_total`, and `get_hand_dice_count()` /
+    `get_cup_dice_count()`. Read those last two with the brackets: they are written with the
+    `property` keyword, which has no effect in this NVGT build.
+  - Saving: `save_dice_tray(path)` and `load_dice_tray(path)` round trip every field of every
+    die. `export_dice_tray(path)` writes a human-readable report of the tray, and
+    `import_dice_tray(path)` reads a one-die-per-line file such as `hand:6:2:standard` or
+    `cup:20:0:d20`. An exported file is a report, not an import file; use save and load for a
+    round trip.
+- Sound: the tray takes a `sound_pool` in its constructor and a pack through
+  `set_sound_pack` (a `pack_interface` handle in this build), and plays six sounds, named
+  `dice_roll.wav`, `dice_shake.wav`, `dice_add.wav`, `dice_remove.wav`, `dice_lock.wav` and
+  `dice_unlock.wav` by default. Point `roll_sound`, `shake_sound`, `add_dice_sound`,
+  `remove_dice_sound`, `lock_dice_sound` or `unlock_dice_sound` at other names to change
+  them. With no pool, or with a name set to "", nothing plays and everything else still works.
+
+Add dice with the count first: `add_cup_dice(1, 6)` for one d6, `add_cup_dice(3, 6)` for
+three. A bare `add_cup_dice(3)` is ambiguous between the one-die and the many-dice versions
+and does not compile.
+
+It depends on the `sound_pool.nvgt` that ships with NVGT, and nothing else.
+
+```
+#include "dice.nvgt"
+
+void main() {
+	sound_pool p;
+	dice tray(p);
+	tray.add_cup_dice(3, 6);
+	tray.move_dice_to_hand(0);
+	tray.lock_dice(true, 0);
+	array<int>@ rolled = tray.roll_all_dice();
+	print(tray.read_dice_summary());
+	print("total " + tray.get_total());
+}
+```
+
+`tests/dice_selftest.nvgt` checks the die, the tray, the modifiers, the locks, the save and
+load round trip, the import format, the export report and the sound names, with a pool that
+records instead of playing. It runs headless in CI with the other selftests and writes three
+small files beside itself.
 
 ## Building
 

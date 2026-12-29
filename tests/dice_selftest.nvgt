@@ -1,0 +1,287 @@
+// dice_selftest.nvgt - headless checks for the die and dice classes.
+// Run with: nvgt -I include tests/dice_selftest.nvgt
+// The checks that care about sound use a pool that records the call instead of playing it,
+// so this runs with no audio device.
+#include "../include/dice.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok) {
+	if (ok) print("PASS " + name);
+	else { print("FAIL " + name); failures++; }
+}
+
+class recording_pool : sound_pool {
+	recording_pool() { super(100); }
+	int calls = 0;
+	string last_file;
+	int play_stationary(string filename, pack_interface@ packfile, bool looping, bool persistent = false) {
+		calls++;
+		last_file = filename;
+		return 0;
+	}
+	int play_stationary(string filename, bool looping, bool persistent = false) {
+		calls++;
+		last_file = filename;
+		return 0;
+	}
+}
+
+void write_text(string path, string text) {
+	file f;
+	if (!f.open(path, "w")) return;
+	f.write(text);
+	f.close();
+}
+
+void main() {
+	// a single die
+	die d6;
+	check("a die has six sides by default", d6.sides == 6);
+	check("a new die starts at 1", d6.value == 1);
+	check("a new die has no modifier", d6.modifier == 0);
+	check("a new die is not locked", !d6.locked);
+	check("a new die is standard", d6.type == "standard");
+
+	bool in_range = true;
+	for (int i = 0; i < 500; i++) {
+		int v = d6.roll();
+		if (v < 1 || v > 6) in_range = false;
+	}
+	check("a d6 always rolls 1 to 6", in_range);
+	check("the die remembers its last value", d6.value >= 1 && d6.value <= 6);
+
+	die d20(20, "d20");
+	in_range = true;
+	for (int i = 0; i < 500; i++) {
+		int v = d20.roll();
+		if (v < 1 || v > 20) in_range = false;
+	}
+	check("a d20 always rolls 1 to 20", in_range);
+	check("a die keeps the type it was given", d20.type == "d20");
+
+	// modifiers move both ends of the range
+	die plus(6);
+	plus.modifier = 3;
+	in_range = true;
+	for (int i = 0; i < 500; i++) {
+		int v = plus.roll();
+		if (v < 4 || v > 9) in_range = false;
+	}
+	check("a d6 with +3 always rolls 4 to 9", in_range);
+
+	die minus(6);
+	minus.modifier = -3;
+	in_range = true;
+	bool saw_one = false;
+	for (int i = 0; i < 500; i++) {
+		int v = minus.roll();
+		if (v < 1 || v > 3) in_range = false;
+		if (v == 1) saw_one = true;
+	}
+	check("a d6 with -3 rolls 1 to 3 and never below 1", in_range);
+	check("a d6 with -3 does reach the floor of 1", saw_one);
+
+	// locking
+	die held(6);
+	held.roll();
+	int held_value = held.value;
+	held.locked = true;
+	bool stayed = true;
+	for (int i = 0; i < 50; i++) {
+		if (held.roll() != held_value) stayed = false;
+	}
+	check("a locked die keeps its value", stayed);
+	held.locked = false;
+	check("an unlocked die can roll again", held.roll() >= 1);
+
+	// names
+	die plain(6);
+	plain.value = 4;
+	check("a plain die reads d6 (4)", plain.to_string() == "d6 (4)");
+	die bonus(6);
+	bonus.value = 5;
+	bonus.modifier = 2;
+	check("a bonus die reads d6+2 (5)", bonus.to_string() == "d6+2 (5)");
+	die penalty(6);
+	penalty.value = 2;
+	penalty.modifier = -1;
+	check("a penalty die reads d6-1 (2)", penalty.to_string() == "d6-1 (2)");
+	penalty.locked = true;
+	check("a locked die says so", penalty.to_string().find("[LOCKED]") >= 0);
+
+	// the dice tray
+	dice tray;
+	check("a new tray is empty", tray.get_hand_dice_count() == 0 && tray.get_cup_dice_count() == 0);
+	check("a new tray rolls nothing from the hand", tray.roll_hand_dice().length() == 0);
+
+	check("one die can be added to the cup", tray.add_cup_dice(1, 6));
+	check("the cup holds it", tray.get_cup_dice_count() == 1);
+	check("it has the sides it was given", tray.cup_dice[0].sides == 6);
+
+	tray.add_cup_dice(3, 8);
+	check("three d8s can be added at once", tray.get_cup_dice_count() == 4);
+	check("they all have eight sides", tray.cup_dice[3].sides == 8);
+
+	tray.add_cup_dice(1, 20, "d20");
+	check("a typed die can be added", tray.get_cup_dice_count() == 5 && tray.cup_dice[4].type == "d20");
+
+	check("the last die can be removed", tray.remove_cup_dice());
+	check("the cup is one smaller", tray.get_cup_dice_count() == 4);
+	check("a die can be removed by index", tray.remove_cup_dice(0));
+	check("the cup is smaller again", tray.get_cup_dice_count() == 3);
+	check("removing past the end is refused", !tray.remove_cup_dice(99));
+
+	// moving between cup and hand
+	dice mover;
+	mover.add_cup_dice(1, 12);
+	die@ moved = @mover.cup_dice[0];
+	check("a die can move to the hand", mover.move_dice_to_hand(0));
+	check("the cup is empty after the move", mover.get_cup_dice_count() == 0);
+	check("the hand holds one die", mover.get_hand_dice_count() == 1);
+	check("the moved die is the same die", @mover.hand_dice[0] == @moved);
+	check("it keeps its sides", mover.hand_dice[0].sides == 12);
+	check("a move from an empty cup is refused", !mover.move_dice_to_hand(0));
+	check("a die can move back to the cup", mover.move_dice_to_cup(0));
+	check("the hand is empty again", mover.get_hand_dice_count() == 0);
+	check("a move from an empty hand is refused", !mover.move_dice_to_cup(0));
+
+	// modifiers across the tray
+	dice mods;
+	mods.add_cup_dice(2, 6);
+	check("a modifier can be added to every cup die", mods.add_dice_modifier(2, false));
+	check("the first die has it", mods.cup_dice[0].modifier == 2);
+	check("the second die has it", mods.cup_dice[1].modifier == 2);
+	check("a modifier can be set on one die", mods.set_dice_modifier(5, false, 1));
+	check("only that die changed", mods.cup_dice[0].modifier == 2 && mods.cup_dice[1].modifier == 5);
+	check("a modifier on a missing die is refused", !mods.add_dice_modifier(1, false, 9));
+	check("modifiers can be cleared", mods.remove_dice_modifier(false));
+	check("they are all back to none", mods.cup_dice[0].modifier == 0 && mods.cup_dice[1].modifier == 0);
+
+	// locks across the tray
+	dice locks;
+	locks.add_cup_dice(3, 6);
+	check("every cup die can be locked", locks.lock_dice(false));
+	check("they are all locked", locks.cup_dice[0].locked && locks.cup_dice[1].locked && locks.cup_dice[2].locked);
+	check("they can be unlocked one at a time", locks.unlock_dice(false, 1));
+	check("only that die unlocked", !locks.cup_dice[1].locked && locks.cup_dice[0].locked);
+	check("unlocking a missing die is refused", !locks.unlock_dice(false, 9));
+	check("locking a missing die is refused", !locks.lock_dice(false, 9));
+	locks.unlock_dice(false);
+	check("they can all be unlocked", !locks.cup_dice[0].locked && !locks.cup_dice[2].locked);
+
+	// rolling and totals
+	dice roller;
+	roller.add_cup_dice(3, 6);
+	array<int>@ cup_roll = roller.roll_cup_dice();
+	check("rolling the cup gives one result per die", cup_roll.length() == 3);
+	check("the results match the dice", cup_roll[0] == roller.cup_dice[0].value && cup_roll[2] == roller.cup_dice[2].value);
+	int cup_total = 0;
+	for (uint i = 0; i < cup_roll.length(); i++) cup_total += cup_roll[i];
+	check("the cup total adds the dice", roller.get_cup_total() == cup_total);
+	roller.move_dice_to_hand(0);
+	array<int>@ all_roll = roller.roll_all_dice();
+	check("rolling everything gives hand and cup together", all_roll.length() == 3);
+	check("the grand total adds both", roller.get_total() == roller.get_hand_total() + roller.get_cup_total());
+
+	// the summary reads out both places
+	dice summary;
+	summary.add_cup_dice(2, 6);
+	summary.move_dice_to_hand(0);
+	string both = summary.read_dice_summary();
+	check("the summary names the hand dice", both.find("Hand dice:") >= 0);
+	check("the summary names the cup dice", both.find("Cup dice:") >= 0);
+	check("the summary can leave the cup out", summary.read_dice_summary(true, false).find("Cup dice:") < 0);
+	check("an empty tray has an empty summary", dice().read_dice_summary() == "");
+
+	// save and load
+	dice saved;
+	saved.add_cup_dice(2, 6);
+	saved.move_dice_to_hand(0);
+	saved.hand_dice[0].value = 4;
+	saved.hand_dice[0].modifier = 2;
+	saved.hand_dice[0].locked = true;
+	saved.hand_dice[0].type = "d6-bonus";
+	saved.cup_dice[0].sides = 20;
+	saved.cup_dice[0].value = 19;
+	saved.cup_dice[0].type = "d20";
+	check("a tray can be saved", saved.save_dice_tray("dice_selftest_tray.dat"));
+
+	dice loaded;
+	check("a tray can be loaded", loaded.load_dice_tray("dice_selftest_tray.dat"));
+	check("the hand came back", loaded.get_hand_dice_count() == 1);
+	check("the cup came back", loaded.get_cup_dice_count() == 1);
+	check("the hand die kept its sides", loaded.hand_dice[0].sides == 6);
+	check("the hand die kept its value", loaded.hand_dice[0].value == 4);
+	check("the hand die kept its modifier", loaded.hand_dice[0].modifier == 2);
+	check("the hand die kept its lock", loaded.hand_dice[0].locked);
+	check("the hand die kept its type", loaded.hand_dice[0].type == "d6-bonus");
+	check("the cup die kept its sides", loaded.cup_dice[0].sides == 20);
+	check("the cup die kept its value", loaded.cup_dice[0].value == 19);
+	check("the cup die kept its type", loaded.cup_dice[0].type == "d20");
+	check("loading a missing file is refused", !loaded.load_dice_tray("dice_selftest_missing.dat"));
+
+	// loading replaces whatever was there
+	dice replaced;
+	replaced.add_cup_dice(4, 6);
+	replaced.load_dice_tray("dice_selftest_tray.dat");
+	check("loading replaces the old dice", replaced.get_cup_dice_count() == 1 && replaced.get_hand_dice_count() == 1);
+
+	// importing the simple text format
+	write_text("dice_selftest_import.txt", "# a comment\nhand:6:2:standard\ncup:20:0:d20\n");
+	dice imported;
+	check("a simple text tray can be imported", imported.import_dice_tray("dice_selftest_import.txt"));
+	check("the imported hand die is there", imported.get_hand_dice_count() == 1);
+	check("the imported cup die is there", imported.get_cup_dice_count() == 1);
+	check("the imported hand die has its sides", imported.hand_dice[0].sides == 6);
+	check("the imported hand die has its modifier", imported.hand_dice[0].modifier == 2);
+	check("the imported cup die has its type", imported.cup_dice[0].type == "d20");
+	check("importing a missing file is refused", !imported.import_dice_tray("dice_selftest_missing.dat"));
+
+	// exporting writes a readable report
+	dice exported;
+	exported.add_cup_dice(2, 6);
+	exported.move_dice_to_hand(0);
+	check("a tray can be exported", exported.export_dice_tray("dice_selftest_export.txt"));
+	file report;
+	check("the exported file opens", report.open("dice_selftest_export.txt", "r"));
+	string text = report.read();
+	report.close();
+	check("the export names the hand section", text.find("## Hand Dice (1)") >= 0);
+	check("the export names the cup section", text.find("## Cup Dice (1)") >= 0);
+	check("the export carries the totals", text.find("Grand Total:") >= 0);
+
+	// sound: nothing without a pool, and the caller's pool otherwise
+	dice quiet;
+	check("a tray with no pool can add and roll", quiet.add_cup_dice(2, 6) && quiet.roll_cup_dice().length() == 2);
+	bool locked_quietly = quiet.lock_dice(false);
+	quiet.clear_cup_dice();
+	check("a tray with no pool can lock and clear", locked_quietly && quiet.get_cup_dice_count() == 0);
+
+	recording_pool pool;
+	dice loud(pool);
+	loud.add_cup_dice(2, 6);
+	check("adding dice plays the add sound", pool.calls == 1 && pool.last_file == "dice_add.wav");
+	loud.roll_cup_dice();
+	check("rolling plays the roll sound", pool.last_file == "dice_roll.wav");
+	loud.lock_dice(false);
+	check("locking plays the lock sound", pool.last_file == "dice_lock.wav");
+	loud.unlock_dice(false);
+	check("unlocking plays the unlock sound", pool.last_file == "dice_unlock.wav");
+	loud.remove_cup_dice();
+	check("removing plays the remove sound", pool.last_file == "dice_remove.wav");
+	int before = pool.calls;
+	loud.shake_cup_dice(2);
+	check("shaking plays the shake sound", pool.last_file == "dice_shake.wav");
+	check("shaking plays it once per shake", pool.calls == before + 2);
+	loud.roll_sound = "";
+	before = pool.calls;
+	loud.roll_cup_dice();
+	check("an empty sound name plays nothing", pool.calls == before);
+	loud.roll_sound = "custom_roll.wav";
+	loud.roll_cup_dice();
+	check("the sound names can be changed", pool.last_file == "custom_roll.wav");
+
+	print(failures == 0 ? "ALL CHECKS PASSED" : (failures + " CHECK(S) FAILED"));
+	exit(failures);
+}
