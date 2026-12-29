@@ -1,0 +1,161 @@
+/* chat_buffer.nvgt - the two channel buffer, in the shape the old template had it.
+ *
+ * There are three buffers. "all" holds everything, "chats" holds the conversation and "misc" holds
+ * what the server says. Each keeps its own place in its own list, so you can read back through the
+ * conversation without losing your place in the server messages. Muting a buffer stops it from
+ * speaking without stopping it from collecting.
+ *
+ * The original wrote this with three copies of the same navigation code and an "alerts" special
+ * case; this version has one navigation path and the special case is gone, because every buffer here
+ * can be muted.
+ */
+
+#include "../config.nvgt"
+#include "../shared/speech.nvgt"
+#include "sounds.nvgt"
+
+class chat_buffer {
+	string name;
+	bool muted;
+	string[] items;
+	int position;
+
+	chat_buffer(const string&in buffer_name) {
+		name = buffer_name;
+		muted = false;
+		position = -1;
+	}
+
+	void add(const string&in line) {
+		items.insert_last(line);
+	}
+
+	bool empty() {
+		return items.length() == 0;
+	}
+}
+
+class buffer_set {
+	chat_buffer@[] buffers;
+	int current;
+
+	buffer_set() {
+		current = 1;
+		add_buffer("all");
+		add_buffer("chats");
+		add_buffer("misc");
+	}
+
+	void add_buffer(const string&in name) {
+		if(find(name) !is null) return;
+		chat_buffer created(name);
+		buffers.insert_last(created);
+	}
+
+	chat_buffer@ find(const string&in name) {
+		for(uint i = 0; i < buffers.length(); i++) {
+			if(buffers[i].name == name) return buffers[i];
+		}
+		return null;
+	}
+
+	chat_buffer@ active() {
+		if(current < 0 || current >= int(buffers.length())) return buffers[0];
+		return buffers[current];
+	}
+
+	// A line goes into the buffer it belongs to and into "all". The line is spoken unless the
+	// buffer it belongs to is muted.
+	void add_item(const string&in buffer_name, const string&in line) {
+		chat_buffer@ target = find(buffer_name);
+		chat_buffer@ everything = find("all");
+		if(target is null) return;
+		if(everything !is null && everything !is target) everything.add(line);
+		target.add(line);
+		if(!target.muted) say(line);
+	}
+
+	void next_buffer() {
+		current = (current + 1) % int(buffers.length());
+		announce_buffer();
+	}
+
+	void previous_buffer() {
+		current = (current - 1 + int(buffers.length())) % int(buffers.length());
+		announce_buffer();
+	}
+
+	void announce_buffer() {
+		chat_buffer@ buffer = active();
+		float pan = buffers.length() > 1 ? float(current) / float(buffers.length() - 1) * 200.0 - 100.0 : 0.0;
+		play_cue("buffer", pan);
+		string muted = buffer.muted ? "muted, " : "";
+		say(muted + buffer.name + ", " + buffer.items.length() + " items, buffer " + (current + 1) + " of " + buffers.length());
+	}
+
+	void next_item() {
+		chat_buffer@ buffer = active();
+		if(buffer.empty()) {
+			say("Empty.");
+			return;
+		}
+		if(buffer.position < int(buffer.items.length()) - 1) buffer.position++;
+		speak_item();
+	}
+
+	void previous_item() {
+		chat_buffer@ buffer = active();
+		if(buffer.empty()) {
+			say("Empty.");
+			return;
+		}
+		if(buffer.position > 0) buffer.position--;
+		speak_item();
+	}
+
+	void top_item() {
+		chat_buffer@ buffer = active();
+		if(buffer.empty()) {
+			say("Empty.");
+			return;
+		}
+		buffer.position = 0;
+		speak_item();
+	}
+
+	void bottom_item() {
+		chat_buffer@ buffer = active();
+		if(buffer.empty()) {
+			say("Empty.");
+			return;
+		}
+		buffer.position = int(buffer.items.length()) - 1;
+		speak_item();
+	}
+
+	private void speak_item() {
+		chat_buffer@ buffer = active();
+		if(buffer.position < 0 || buffer.position >= int(buffer.items.length())) {
+			say("Empty.");
+			return;
+		}
+		play_cue("buffer", 0);
+		say(buffer.items[buffer.position]);
+	}
+
+	void copy_item() {
+		chat_buffer@ buffer = active();
+		if(buffer.position < 0 || buffer.position >= int(buffer.items.length())) {
+			say("Nothing to copy.");
+			return;
+		}
+		clipboard_set_text(buffer.items[buffer.position]);
+		say("Copied to clipboard.");
+	}
+
+	void toggle_mute() {
+		chat_buffer@ buffer = active();
+		buffer.muted = !buffer.muted;
+		say(buffer.name + (buffer.muted ? " muted" : " unmuted"));
+	}
+}

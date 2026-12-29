@@ -1,0 +1,56 @@
+/* sounds.nvgt - the cue names the server sends, turned into files on this machine.
+ *
+ * The server never sends a file name. It sends a word ("chat", "join", "leave", "welcome",
+ * "online") and this table decides what, if anything, that word plays. A server that could name a
+ * file could ask a client to play anything on disk, which is why it does not get to.
+ *
+ * The sound_pool is made the first time something is played, not when the program starts: on a
+ * machine with no audio device, making one is what aborts a program, and a player who has no sound
+ * should still be able to read the chat.
+ */
+
+#include "../config.nvgt"
+#include "sound_pool.nvgt"
+
+sound_pool@ cue_pool = null;
+
+// -1 is "not asked yet". Asking means making a sound object, which is what tells you whether the
+// machine has an audio device: NVGT throws from the constructor when it has none.
+int audio_state = -1;
+
+bool audio_available() {
+	if(audio_state < 0) {
+		try {
+			sound probe;
+			audio_state = 1;
+		} catch {
+			audio_state = 0;
+		}
+	}
+	return audio_state == 1;
+}
+
+string cue_file(const string&in cue) {
+	if(cue == "chat") return SOUND_CHAT;
+	if(cue == "join") return SOUND_JOIN;
+	if(cue == "leave") return SOUND_LEAVE;
+	if(cue == "welcome") return SOUND_WELCOME;
+	if(cue == "buffer") return SOUND_BUFFER;
+	if(cue == "online") return SOUND_JOIN;
+	return "";
+}
+
+void play_cue(const string&in cue, float pan = 0.0) {
+	if(!SOUNDS_ENABLED || !audio_available()) return;
+	string path = cue_file(cue);
+	if(path.is_empty() || !file_exists(path)) return;
+	if(@cue_pool is null) @cue_pool = sound_pool();
+	cue_pool.play_stationary_extended(path, false, 0, pan, 100, 100, false);
+}
+
+void play_menu_sound(const string&in path) {
+	if(!SOUNDS_ENABLED || !audio_available()) return;
+	if(path.is_empty() || !file_exists(path)) return;
+	if(@cue_pool is null) @cue_pool = sound_pool();
+	cue_pool.play_stationary(path, false, false);
+}

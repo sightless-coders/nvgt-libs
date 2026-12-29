@@ -1,0 +1,226 @@
+/* chat_client.nvgt - the client's network side, kept apart from the keys and the buffers.
+ *
+ * It owns the connection, the login exchange and the session key, and it collects what arrives into
+ * three lists: chat lines, server messages and sound cues. The rest of the client only reads those
+ * lists, so the keys and the network never mix with the interface.
+ *
+ * Nothing here blocks either; tick() does one pass and returns.
+ */
+
+#include "../config.nvgt"
+#include "../shared/crypto.nvgt"
+#include "../shared/wire.nvgt"
+#include "../shared/auth.nvgt"
+
+const int CLIENT_IDLE = 0;
+const int CLIENT_CONNECTING = 1;
+const int CLIENT_LOGGING_IN = 2;
+const int CLIENT_READY = 3;
+const int CLIENT_FAILED = 4;
+
+class chat_client {
+	network net;
+	uint64 server_peer;
+	int state;
+	string name;
+	string password;
+	auth_client auth;
+	string session_key;
+	string error;
+	string[] chat_lines;
+	string[] system_lines;
+	string[] cues;
+	timer connect_timer;
+	int bad_packets;
+
+	chat_client() {
+		server_peer = 0;
+		state = CLIENT_IDLE;
+		session_key = "";
+		error = "";
+		bad_packets = 0;
+	}
+
+	bool connect_to(const string&in host, uint16 port, const string&in player_name, const string&in player_password) {
+		if(state != CLIENT_IDLE) disconnect_now();
+		name = player_name;
+		password = player_password;
+		error = "";
+		bad_packets = 0;
+		auth.begin(name, password);
+		if(!net.setup_client(MAX_CHANNELS, 1)) {
+			error = "could not set up the network";
+			state = CLIENT_FAILED;
+			return false;
+		}
+		server_peer = net.connect(host, port);
+		if(server_peer == 0) {
+			error = "could not start a connection to " + host + " on port " + port;
+			state = CLIENT_FAILED;
+			net.destroy();
+			return false;
+		}
+		connect_timer.restart();
+		state = CLIENT_CONNECTING;
+		return true;
+	}
+
+	bool connected() {
+		return state == CLIENT_READY;
+	}
+
+	void tick() {
+		if(state == CLIENT_IDLE || state == CLIENT_FAILED) return;
+		while(true) {
+			const network_event@ event = net.request();
+			if(event is null || event.type == event_none) break;
+			if(event.type == event_connect) {
+				on_connected();
+			} else if(event.type == event_disconnect || event.type == event_disconnect_timeout) {
+				if(state != CLIENT_FAILED) {
+					error = "the server closed the connection";
+					state = CLIENT_FAILED;
+				}
+			} else if(event.type == event_receive) {
+				on_receive(event.channel, event.message);
+			}
+		}
+		if(state == CLIENT_CONNECTING && connect_timer.elapsed > 5000) {
+			error = "the server did not answer. It may be down, or the address and port may be wrong.";
+			state = CLIENT_FAILED;
+		}
+	}
+
+	private void on_connected() {
+		state = CLIENT_LOGGING_IN;
+		// The handshake is the only part of this protocol that is not encrypted, because there is no
+		// session key until the password has been used to make one.
+		send_plain(make_wire("hello", name));
+	}
+
+	private void on_receive(uint channel, const string&in message) {
+		if(state == CLIENT_READY) {
+			string plaintext = packet_open(session_key, message);
+			if(plaintext.is_empty()) {
+				bad_packets++;
+				if(bad_packets > 3) {
+					error = "packets from the server could not be decrypted";
+					state = CLIENT_FAILED;
+				}
+				return;
+			}
+			handle_packet(plaintext);
+			return;
+		}
+		if(channel != CHANNEL_SYSTEM) return;
+		handle_handshake(message);
+	}
+
+	private void handle_handshake(const string&in message) {
+		wire_message@ parsed = parse_wire(message);
+		if(parsed.command == "challenge" || parsed.command == "new") {
+			if(!auth.answer(message)) {
+				error = "the server's login challenge made no sense";
+				state = CLIENT_FAILED;
+				return;
+			}
+			if(auth.creating) send_plain(make_wire("create", auth.registration_hex()));
+			else send_plain(make_wire("proof", auth.proof_hex()));
+			return;
+		}
+		if(parsed.command == "welcome") {
+			if(!auth.confirm(message)) {
+				error = "the server could not prove it knows your password, so it may not be the server you think it is";
+				state = CLIENT_FAILED;
+				return;
+			}
+			session_key = auth.session_key();
+			state = CLIENT_READY;
+			return;
+		}
+		if(parsed.command == "error") {
+			error = parsed.rest;
+			state = CLIENT_FAILED;
+		}
+	}
+
+	private void handle_packet(const string&in plaintext) {
+		wire_message@ parsed = parse_wire(plaintext);
+		if(parsed.command == "chat") chat_lines.insert_last(parsed.rest);
+		else if(parsed.command == "system") system_lines.insert_last(parsed.rest);
+		else if(parsed.command == "cue") cues.insert_last(parsed.rest);
+	}
+
+	private void send_plain(const string&in line) {
+		net.send(server_peer, line, CHANNEL_SYSTEM, true);
+		net.flush();
+	}
+
+	private bool send_sealed(uint channel, const string&in line) {
+		if(state != CLIENT_READY) return false;
+		bool sent = net.send(server_peer, packet_seal(session_key, line), channel, true);
+		net.flush();
+		return sent;
+	}
+
+	// ---- what the interface calls ---------------------------------------------------------------
+
+	bool send_chat(const string&in text) {
+		string cleaned = sanitise(text);
+		if(cleaned.is_empty()) return false;
+		if(cleaned.length() > MAX_CHAT_LENGTH) cleaned = cleaned.substr(0, MAX_CHAT_LENGTH);
+		return send_sealed(CHANNEL_CHAT, make_wire("say", cleaned));
+	}
+
+	bool send_emote(const string&in text) {
+		string cleaned = sanitise(text);
+		if(cleaned.is_empty()) return false;
+		return send_sealed(CHANNEL_CHAT, make_wire("emote", cleaned));
+	}
+
+	void request_serverinfo() {
+		send_sealed(CHANNEL_SYSTEM, "serverinfo");
+	}
+
+	void request_motd() {
+		send_sealed(CHANNEL_SYSTEM, "motd");
+	}
+
+	void request_who() {
+		send_sealed(CHANNEL_SYSTEM, "who");
+	}
+
+	void disconnect_now() {
+		if(state == CLIENT_READY) {
+			send_sealed(CHANNEL_SYSTEM, "disconnect");
+			net.flush();
+			wait(50);
+		}
+		if(state != CLIENT_IDLE) net.destroy();
+		state = CLIENT_IDLE;
+		session_key = "";
+		server_peer = 0;
+		chat_lines.resize(0);
+		system_lines.resize(0);
+		cues.resize(0);
+	}
+
+	// Takes the lines that arrived since the last call.
+	string[] take_chat() {
+		string[] taken = chat_lines;
+		chat_lines.resize(0);
+		return taken;
+	}
+
+	string[] take_system() {
+		string[] taken = system_lines;
+		system_lines.resize(0);
+		return taken;
+	}
+
+	string[] take_cues() {
+		string[] taken = cues;
+		cues.resize(0);
+		return taken;
+	}
+}

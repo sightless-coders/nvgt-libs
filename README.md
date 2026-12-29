@@ -16,6 +16,15 @@ script, `#include` what you need, and add `using namespace caepy;`.
 
 `.github/workflows/build.yml` runs `tests/selftest.nvgt` and builds `examples/sound_maze` for Windows on every push to `main`, and attaches the example as `nvgt-libs-windows`, kept 14 days. It uses the dev NVGT, which is 0.90.0_dev, because the action's `latest` is 0.89.1_beta and too old for these modules.
 
+## Online chat template
+
+`templates/online_chat/` is the old BGT online chat template rebuilt on NVGT: the same shape (a name,
+a menu, a connection, a two channel chat buffer, a message of the day, join and leave sounds, a
+server information key) with NVGT's own network object, accounts with passwords checked by
+SCRAM-SHA-256, and every packet after login encrypted and signed. It has its own README with what to
+change to make it your game, and two headless tests: one against published crypto vectors, one that
+runs a real server and real clients over 127.0.0.1.
+
 ## Credit
 
 - The original CAEpy framework is **CK Marion's** work, ported here with his permission.
@@ -46,6 +55,7 @@ include/            one .nvgt per CAEpy .py module, plus achievement, audioutils
                     weapons, weapons_simple and game_skeleton
 examples/sound_maze/ a small playable game built on the framework
 examples/game_skeleton/ the skeleton game, with its sounds
+templates/online_chat/ a working online chat: server, client, accounts, encrypted packets
 tests/              headless checks, one selftest per library
 plugin/nvgt_midi/   Sam Tupy's MIDI plugin, with a shippable General MIDI soundfont and a demo
 ```

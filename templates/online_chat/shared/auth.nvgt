@@ -1,0 +1,198 @@
+/* auth.nvgt - how a name and a password turn into an authenticated, encrypted session.
+ *
+ * This is SCRAM-SHA-256 (RFC 7677) without channel binding, which is the standard challenge and
+ * response scheme used when both sides share only a password. It is here rather than a hand made
+ * scheme because it gives three things a plain "send me your password" login does not:
+ *
+ *   - the password never crosses the network, in any form;
+ *   - the accounts file never holds anything that can be replayed as a login, so someone who reads
+ *     the file cannot log in as its players (they can pretend to be the server, which is the same
+ *     as with any scheme that has no certificate, and is written down in the README);
+ *   - the client can tell a real server from an impostor that does not know the password.
+ *
+ * The two sides work like this:
+ *
+ *   client                                    server
+ *   hello name                                looks the name up
+ *              challenge salt iterations nonce
+ *   proof = ClientKey xor HMAC(StoredKey, AuthMessage)
+ *              proof
+ *                                             checks that hash(ClientKey) is the StoredKey it has
+ *              welcome HMAC(ServerKey, AuthMessage)
+ *   checks it
+ *
+ * For a name that does not exist yet the server sends "new" instead of "challenge" and the client
+ * registers by sending the two keys to store; there is nothing to prove yet, because the account is
+ * being created by this very login. From then on the account behaves like any other.
+ *
+ * Both sides end up with the same 32 byte session key, which is what packet_seal() uses.
+ */
+
+#include "crypto.nvgt"
+#include "wire.nvgt"
+
+const string AUTH_CLIENT_KEY_LABEL = "Client Key";
+const string AUTH_SERVER_KEY_LABEL = "Server Key";
+const string AUTH_SESSION_LABEL = "Session Key";
+
+string auth_message_for(const string&in name, const string&in nonce_hex, const string&in salt_hex, uint iterations) {
+	return name + "|" + nonce_hex + "|" + salt_hex + "|" + iterations;
+}
+
+class auth_client {
+	string name;
+	string password;
+	string salt_hex;
+	string nonce_hex;
+	uint iterations;
+	bool creating;
+	string auth_message;
+	string stored_key;
+	string server_key;
+	string proof;
+	string session;
+
+	void begin(const string&in player_name, const string&in player_password) {
+		name = player_name;
+		password = player_password;
+		salt_hex = "";
+		nonce_hex = "";
+		iterations = 0;
+		creating = false;
+		auth_message = "";
+		stored_key = "";
+		server_key = "";
+		proof = "";
+		session = "";
+	}
+
+	// Takes the server's "challenge ..." or "new ..." line and works out this client's answer.
+	bool answer(const string&in challenge) {
+		wire_message@ message = parse_wire(challenge);
+		if(message.command != "challenge" && message.command != "new") return false;
+		string[] parts = split_words(message.rest);
+		if(parts.length() < 3) return false;
+		creating = (message.command == "new");
+		salt_hex = parts[0];
+		iterations = text_to_uint(parts[1]);
+		nonce_hex = parts[2];
+		if(iterations < 1 || salt_hex.is_empty() || nonce_hex.is_empty()) return false;
+
+		string salted_password = pbkdf2_sha256(password, hex_to_string(salt_hex), iterations, HASH_SIZE);
+		string client_key = hmac_sha256_digest(salted_password, AUTH_CLIENT_KEY_LABEL);
+		stored_key = string_hash_sha256(client_key, true);
+		server_key = hmac_sha256_digest(salted_password, AUTH_SERVER_KEY_LABEL);
+		auth_message = auth_message_for(name, nonce_hex, salt_hex, iterations);
+		string client_signature = hmac_sha256_digest(stored_key, auth_message);
+		proof = bytes_xor(client_key, client_signature);
+		session = hmac_sha256_digest(server_key, AUTH_SESSION_LABEL + "|" + nonce_hex);
+		return true;
+	}
+
+	string proof_hex() {
+		return string_to_hex(proof);
+	}
+
+	// Only for a name the server said was new: the two keys it should store.
+	string registration_hex() {
+		return string_to_hex(stored_key) + " " + string_to_hex(server_key);
+	}
+
+	// Checks the server's "welcome ..." line. False means the other end does not know this password,
+	// so it is not the server this account belongs to.
+	bool confirm(const string&in welcome) {
+		wire_message@ message = parse_wire(welcome);
+		if(message.command != "welcome") return false;
+		string expected = hmac_sha256_digest(server_key, auth_message);
+		return constant_time_equal(hex_to_string(message.rest), expected);
+	}
+
+	string session_key() {
+		return session;
+	}
+}
+
+class auth_server {
+	string name;
+	string salt_hex;
+	string nonce_hex;
+	uint iterations;
+	bool creating;
+	string auth_message;
+	string stored_key;
+	string server_key;
+	string session;
+	bool proved;
+
+	// A name that is not in the accounts file yet.
+	void begin_new(const string&in player_name, const string&in salt, uint work, const string&in nonce) {
+		start(player_name, salt, work, nonce);
+		creating = true;
+		stored_key = "";
+		server_key = "";
+	}
+
+	// A name that already has an account, with the two keys kept in the accounts file.
+	void begin_known(const string&in player_name, const string&in salt, uint work, const string&in nonce, const string&in stored_key_hex, const string&in server_key_hex) {
+		start(player_name, salt, work, nonce);
+		creating = false;
+		stored_key = hex_to_string(stored_key_hex);
+		server_key = hex_to_string(server_key_hex);
+	}
+
+	private void start(const string&in player_name, const string&in salt, uint work, const string&in nonce) {
+		name = player_name;
+		salt_hex = string_to_hex(salt);
+		nonce_hex = string_to_hex(nonce);
+		iterations = work;
+		creating = false;
+		auth_message = auth_message_for(name, nonce_hex, salt_hex, iterations);
+		session = "";
+		proved = false;
+	}
+
+	string challenge_message() {
+		string words = salt_hex + " " + iterations + " " + nonce_hex;
+		return make_wire(creating ? "new" : "challenge", words);
+	}
+
+	// Checks what the client sent: a proof for an existing account, or the two keys to store for a
+	// new one.
+	bool verify(const string&in payload) {
+		proved = false;
+		if(creating) {
+			string[] parts = split_words(payload);
+			if(parts.length() < 2) return false;
+			string new_stored = hex_to_string(parts[0]);
+			string new_server = hex_to_string(parts[1]);
+			if(new_stored.length() != HASH_SIZE || new_server.length() != HASH_SIZE) return false;
+			stored_key = new_stored;
+			server_key = new_server;
+		} else {
+			string proof = hex_to_string(payload);
+			if(proof.length() != HASH_SIZE) return false;
+			string client_signature = hmac_sha256_digest(stored_key, auth_message);
+			string client_key = bytes_xor(proof, client_signature);
+			if(!constant_time_equal(string_hash_sha256(client_key, true), stored_key)) return false;
+		}
+		session = hmac_sha256_digest(server_key, AUTH_SESSION_LABEL + "|" + nonce_hex);
+		proved = true;
+		return true;
+	}
+
+	string welcome_message() {
+		return make_wire("welcome", string_to_hex(hmac_sha256_digest(server_key, auth_message)));
+	}
+
+	string stored_key_hex() {
+		return string_to_hex(stored_key);
+	}
+
+	string server_key_hex() {
+		return string_to_hex(server_key);
+	}
+
+	string session_key() {
+		return session;
+	}
+}

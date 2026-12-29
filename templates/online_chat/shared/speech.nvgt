@@ -1,0 +1,23 @@
+/* speech.nvgt - one way to say something, for the client and the server alike.
+ *
+ * The engine has a screen reader and a speech synthesiser but no single speak() function: the
+ * speech.nvgt that ships with NVGT pulls in a form library the template does not otherwise need.
+ * This is the fifteen lines it takes instead. Speech goes to the screen reader when one is running,
+ * which is what a player reading the chat with NVDA, JAWS, VoiceOver or TalkBack expects, and to the
+ * synthesiser when there is not.
+ */
+
+tts_voice@ speech_voice = null;
+bool speech_use_screen_reader = true;
+
+void say(const string&in text, bool interrupt = true) {
+	if(text.is_empty()) return;
+	if(speech_use_screen_reader && screen_reader_has_speech()) {
+		screen_reader_speak(text, interrupt);
+		return;
+	}
+	if(@speech_voice is null) @speech_voice = tts_voice();
+	if(@speech_voice is null) return;
+	if(interrupt) speech_voice.speak_interrupt(text);
+	else speech_voice.speak(text);
+}

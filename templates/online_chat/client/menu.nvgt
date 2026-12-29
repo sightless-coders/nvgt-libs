@@ -1,0 +1,37 @@
+/* menu.nvgt - the main menu, built with the shared menu module.
+ *
+ * The menu itself is nvgt-libs' include/dynamic_menu_pro.nvgt, the one that came out of these games
+ * in the first place. The path below points at it from inside nvgt-libs; if you copy this template
+ * somewhere else, change that one line to where your copy of dynamic_menu_pro.nvgt is, or put the
+ * file in the same folder and drop the path.
+ */
+
+#include "../../../include/dynamic_menu_pro.nvgt"
+#include "../config.nvgt"
+#include "../shared/speech.nvgt"
+#include "sounds.nvgt"
+
+dynamic_menu_pro menu;
+
+void prepare_menu() {
+	menu.reset(false);
+	menu.wrap = true;
+	menu.enable_up_and_down = true;
+	menu.enable_enter = true;
+	menu.allow_escape = true;
+	menu.enable_home_and_end = true;
+	menu.speech_output = (speech_use_screen_reader && screen_reader_has_speech()) ? 1 : 0;
+	if(SOUNDS_ENABLED) {
+		menu.click_sound = SOUND_CLICK;
+		menu.edge_sound = SOUND_EDGE;
+		menu.enter_sound = SOUND_ENTER;
+	}
+}
+
+// Music is only added when the file is there, because the menu module warns with a dialog box when
+// it cannot load a track and a template with no sound files should start quietly.
+void start_menu_music() {
+	if(!SOUNDS_ENABLED || !file_exists(SOUND_MUSIC)) return;
+	menu.add_music(SOUND_MUSIC);
+	menu.play_music();
+}

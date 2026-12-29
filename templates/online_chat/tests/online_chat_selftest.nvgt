@@ -1,0 +1,201 @@
+/* online_chat_selftest.nvgt - checks the security and wire code of the online chat template.
+ *
+ * Every expected value here is published, not computed by this code:
+ *   - SHA-256 of "abc", FIPS 180-4.
+ *   - HMAC-SHA256 test cases 1, 2 and 3 from RFC 4231.
+ *   - PBKDF2-HMAC-SHA256 vectors with iteration counts 1, 2 and 4096, and a 40 byte key, from the
+ *     set published with RFC 7914 and used by every PBKDF2 test suite.
+ *
+ * Run it with: nvgt tests/online_chat_selftest.nvgt
+ * It prints one line per check and exits with 1 if anything failed.
+ */
+
+#include "../shared/crypto.nvgt"
+#include "../shared/wire.nvgt"
+#include "../shared/auth.nvgt"
+
+int checks = 0;
+int failures = 0;
+
+void check(const string&in what, const string&in got, const string&in expected) {
+	checks++;
+	if(constant_time_equal(got, expected)) {
+		print("ok   " + what + "\n");
+		return;
+	}
+	failures++;
+	print("FAIL " + what + ": got " + got + ", expected " + expected + "\n");
+}
+
+void check_true(const string&in what, bool value) {
+	checks++;
+	if(value) {
+		print("ok   " + what + "\n");
+		return;
+	}
+	failures++;
+	print("FAIL " + what + "\n");
+}
+
+string hex_of(const string&in binary) {
+	return string_to_hex(binary);
+}
+
+void test_hash_and_hmac() {
+	check("sha256 of abc", hex_of(string_hash_sha256("abc", true)), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+	string key1;
+	key1.resize(20);
+	for(uint i = 0; i < 20; i++) key1[i] = ascii_to_character(0x0b);
+	check("RFC 4231 case 1", hex_of(hmac_sha256_digest(key1, "Hi There")), "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+	check("RFC 4231 case 2", hex_of(hmac_sha256_digest("Jefe", "what do ya want for nothing?")), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+
+	// Case 3 uses a key longer than the 64 byte block, which is the branch that hashes the key first.
+	string key3;
+	key3.resize(131);
+	for(uint i = 0; i < 131; i++) key3[i] = ascii_to_character(0xaa);
+	check("RFC 4231 case 3", hex_of(hmac_sha256_digest(key3, "Test Using Larger Than Block-Size Key - Hash Key First")), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+}
+
+void test_pbkdf2() {
+	check("PBKDF2 c=1", hex_of(pbkdf2_sha256("password", "salt", 1, 32)), "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
+	check("PBKDF2 c=2", hex_of(pbkdf2_sha256("password", "salt", 2, 32)), "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43");
+	check("PBKDF2 c=4096", hex_of(pbkdf2_sha256("password", "salt", 4096, 32)), "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a");
+	// A 40 byte key needs two blocks, so this covers the block numbering.
+	check("PBKDF2 40 bytes", hex_of(pbkdf2_sha256("passwordPASSWORDpassword", "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096, 40)), "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9");
+}
+
+void test_packets() {
+	string key = random_bytes(32);
+	check_true("seal and open round trip", packet_open(key, packet_seal(key, "hello there")) == "hello there");
+	check_true("a different key cannot open it", packet_open(random_bytes(32), packet_seal(key, "hello there")).is_empty());
+
+	// The same message twice must not produce the same packet, or an observer could tell when
+	// someone says the same thing again.
+	check_true("two seals of one message differ", packet_seal(key, "same") != packet_seal(key, "same"));
+
+	// Flip one bit of the ciphertext: the tag must catch it.
+	string packet = packet_seal(key, "hello there");
+	string damaged = packet;
+	uint8 byte = character_to_ascii(damaged.substr(packet.length() - 1, 1));
+	damaged[packet.length() - 1] = ascii_to_character(uint8(byte ^ 0x01));
+	check_true("a changed packet is rejected", packet_open(key, damaged).is_empty());
+	check_true("a truncated packet is rejected", packet_open(key, packet.substr(0, packet.length() - 1)).is_empty());
+	check_true("an empty packet is rejected", packet_open(key, "").is_empty());
+}
+
+void test_auth_known_account() {
+	// The server side starts from an account that already exists: it made this salt and stored the
+	// two keys when the account was created.
+	string salt = random_bytes(16);
+	string nonce = random_bytes(24);
+	string password = "correct horse battery staple";
+
+	// First create the account so the server has something to check against.
+	auth_server setup;
+	setup.begin_new("soham", salt, 2048, nonce);
+	auth_client creator;
+	creator.begin("soham", password);
+	creator.answer(setup.challenge_message());
+	setup.verify(creator.registration_hex());
+
+	auth_server server_side;
+	server_side.begin_known("soham", salt, 2048, nonce, setup.stored_key_hex(), setup.server_key_hex());
+
+	auth_client client_side;
+	client_side.begin("soham", password);
+	check_true("client accepts the challenge", client_side.answer(server_side.challenge_message()));
+	check_true("server accepts the proof", server_side.verify(client_side.proof_hex()));
+	check_true("client accepts the server signature", client_side.confirm(server_side.welcome_message()));
+	check_true("both sides share a session key", constant_time_equal(client_side.session_key(), server_side.session_key()));
+	check_true("the session key is not empty", client_side.session_key().length() == 32);
+}
+
+void test_auth_new_account() {
+	string salt = random_bytes(16);
+	string nonce = random_bytes(24);
+	string password = "another password";
+
+	auth_server server_side;
+	server_side.begin_new("newbie", salt, 2048, nonce);
+
+	auth_client client_side;
+	client_side.begin("newbie", password);
+	check_true("client accepts a new account challenge", client_side.answer(server_side.challenge_message()));
+	check_true("server stores the new account", server_side.verify(client_side.registration_hex()));
+	check_true("client accepts the server signature for a new account", client_side.confirm(server_side.welcome_message()));
+	check_true("a new account ends up with the same session key on both sides", constant_time_equal(client_side.session_key(), server_side.session_key()));
+
+	// The stored account must then be usable by a later, ordinary login.
+	string stored_key = server_side.stored_key_hex();
+	string server_key = server_side.server_key_hex();
+	auth_server later;
+	later.begin_known("newbie", salt, 2048, random_bytes(24), stored_key, server_key);
+	auth_client again;
+	again.begin("newbie", password);
+	check_true("a stored account accepts a later login", again.answer(later.challenge_message()));
+	check_true("the later login verifies", later.verify(again.proof_hex()));
+	check_true("the later login shares a session key", constant_time_equal(again.session_key(), later.session_key()));
+}
+
+void test_auth_rejects() {
+	string salt = random_bytes(16);
+	string nonce = random_bytes(24);
+	auth_server setup;
+	setup.begin_new("soham", salt, 1024, nonce);
+	auth_client creator;
+	creator.begin("soham", "correct horse battery staple");
+	creator.answer(setup.challenge_message());
+	setup.verify(creator.registration_hex());
+
+	auth_server server_side;
+	server_side.begin_known("soham", salt, 1024, nonce, setup.stored_key_hex(), setup.server_key_hex());
+	string challenge = server_side.challenge_message();
+
+	auth_client wrong;
+	wrong.begin("soham", "the wrong password");
+	wrong.answer(challenge);
+	check_true("a wrong password is refused", !server_side.verify(wrong.proof_hex()));
+
+	auth_client right;
+	right.begin("soham", "correct horse battery staple");
+	right.answer(challenge);
+	check_true("the right password is accepted", server_side.verify(right.proof_hex()));
+
+	// A client that answers the challenge for a different name must fail, so a proof cannot be
+	// replayed against another account.
+	auth_client other_name;
+	other_name.begin("someone else", "correct horse battery staple");
+	other_name.answer(challenge);
+	check_true("a proof for another name is refused", !server_side.verify(other_name.proof_hex()));
+}
+
+void test_wire() {
+	wire_message@ message = parse_wire("say hello there");
+	check("wire command", message.command, "say");
+	check("wire rest", message.rest, "hello there");
+
+	wire_message@ bare = parse_wire("motd");
+	check("bare command", bare.command, "motd");
+	check_true("bare command has no rest", bare.rest.is_empty());
+
+	check_true("names with spaces are refused", !valid_name("two words"));
+	check_true("short names are refused", !valid_name("a"));
+	check_true("ordinary names are accepted", valid_name("soham_1990"));
+
+	check("chat line keeps spaces", chat_line("soham", "hi  there "), "soham says, hi  there");
+	check("me line", chat_line("soham", "waves", true), "soham waves");
+}
+
+void main() {
+	test_hash_and_hmac();
+	test_pbkdf2();
+	test_packets();
+	test_auth_known_account();
+	test_auth_new_account();
+	test_auth_rejects();
+	test_wire();
+	print("" + "\n");
+	print(checks + " checks, " + failures + " failed" + "\n");
+	exit(failures == 0 ? 0 : 1);
+}

@@ -1,0 +1,420 @@
+/* chat_server.nvgt - everything the server does, kept apart from the loop that runs it.
+ *
+ * The shape is the old template's: a list of who is connected, a message of the day read from a
+ * file, a chat line the server builds itself from its own list of names, and cues for the sounds a
+ * client plays. What changed is underneath: the network object is NVGT's own, every packet after
+ * login is sealed, and a name has to be logged into before it can say anything.
+ *
+ * Nothing here blocks. tick() reads whatever the network has, deals with it and returns, so the
+ * caller decides how often to run it.
+ */
+
+#include "../config.nvgt"
+#include "../shared/crypto.nvgt"
+#include "../shared/wire.nvgt"
+#include "../shared/auth.nvgt"
+#include "accounts.nvgt"
+
+class peer_state {
+	uint64 peer;
+	string address;
+	string name;
+	bool authenticated;
+	uint64 epoch;
+	auth_server auth;
+	string session_key;
+	timer joined;
+	uint recent_messages;
+	timer recent_window;
+
+	peer_state(uint64 id, const string&in peer_address) {
+		peer = id;
+		address = peer_address;
+		name = "";
+		authenticated = false;
+		epoch = 0;
+		session_key = "";
+		recent_messages = 0;
+		recent_window.restart();
+		joined.restart();
+	}
+}
+
+class chat_server {
+	network net;
+	uint16 port;
+	bool running;
+	string motd;
+	string last_error;
+	string accounts_path;
+	string motd_path;
+	account_store accounts;
+	peer_state@[] peers;
+	timer uptime;
+
+	chat_server() {
+		port = SERVER_PORT;
+		running = false;
+		motd = "";
+		accounts_path = ACCOUNTS_FILE;
+		motd_path = MOTD_FILE;
+	}
+
+	bool start() {
+		if(!accounts.load(accounts_path)) {
+			last_error = accounts.last_error;
+			return false;
+		}
+		load_motd();
+		if(!net.setup_server(port, MAX_CHANNELS, MAX_CLIENTS)) {
+			last_error = "could not listen on port " + port;
+			return false;
+		}
+		uptime.restart();
+		running = net.active;
+		return running;
+	}
+
+	void load_motd() {
+		motd = "";
+		if(!file_exists(motd_path)) return;
+		file handle;
+		if(!handle.open(motd_path, "r")) return;
+		motd = handle.read().trim_whitespace();
+		handle.close();
+	}
+
+	void stop() {
+		if(!running) return;
+		for(uint i = 0; i < peers.length(); i++) net.disconnect_peer_softly(peers[i].peer);
+		peers.resize(0);
+		net.destroy();
+		running = false;
+	}
+
+	// One pass of the network. Call it as often as your loop likes; five milliseconds is what the
+	// old template used and is smooth enough for chat.
+	void tick() {
+		if(!running) return;
+		while(true) {
+			const network_event@ event = net.request();
+			if(event is null || event.type == event_none) break;
+			if(event.type == event_connect) {
+				on_connect(event.peer_id);
+			} else if(event.type == event_disconnect || event.type == event_disconnect_timeout) {
+				on_disconnect(event.peer_id);
+			} else if(event.type == event_receive) {
+				on_receive(event.peer_id, event.channel, event.message);
+			}
+		}
+	}
+
+	// ---- connections --------------------------------------------------------------------------
+
+	private void on_connect(uint64 peer_id) {
+		peer_state state(peer_id, net.get_peer_address(peer_id));
+		peers.insert_last(state);
+	}
+
+	private void on_disconnect(uint64 peer_id) {
+		peer_state@ state = find(peer_id);
+		if(state is null) return;
+		if(state.authenticated) {
+			broadcast_system(state.name + " went offline.");
+			broadcast_cue("leave");
+		}
+		peers.remove_at(index_of(peer_id));
+	}
+
+	private void on_receive(uint64 peer_id, uint channel, const string&in message) {
+		peer_state@ state = find(peer_id);
+		if(state is null) return;
+		if(message.length() > MAX_PACKET_LENGTH) {
+			drop(state, "that packet was too big");
+			return;
+		}
+		if(!state.authenticated) {
+			handshake(state, channel, message);
+			return;
+		}
+		string plaintext = packet_open(state.session_key, message);
+		if(plaintext.is_empty()) {
+			// Either the packet was altered on the way, or it was sealed with a key we do not
+			// share. Either way there is nothing to answer: drop the player rather than let them
+			// keep guessing.
+			drop(state, "the connection could not be decrypted");
+			return;
+		}
+		handle_command(state, channel, plaintext);
+	}
+
+	// ---- logging in ---------------------------------------------------------------------------
+
+	private void handshake(peer_state@ state, uint channel, const string&in message) {
+		if(channel != CHANNEL_SYSTEM) {
+			drop(state, "unexpected packet before login");
+			return;
+		}
+		wire_message@ parsed = parse_wire(message);
+		if(parsed.command == "hello") {
+			begin_login(state, parsed.rest);
+			return;
+		}
+		if(parsed.command == "proof") {
+			finish_login(state, parsed.rest);
+			return;
+		}
+		if(parsed.command == "create") {
+			create_account(state, parsed.rest);
+			return;
+		}
+		drop(state, "unexpected packet before login");
+	}
+
+	private void begin_login(peer_state@ state, const string&in wanted) {
+		string name = wanted.trim_whitespace();
+		if(!valid_name(name)) {
+			refuse(state, "a name is " + MIN_NAME_LENGTH + " to " + MAX_NAME_LENGTH + " letters, numbers, dashes or underscores");
+			return;
+		}
+		peer_state@ existing = find_name(name);
+		if(existing !is null && existing !is state) {
+			refuse(state, "someone is already online with that name");
+			return;
+		}
+		string nonce = random_bytes(24);
+		if(nonce.length() != 24) {
+			refuse(state, "the server could not make a random challenge");
+			return;
+		}
+		account@ known = accounts.find(name);
+		state.name = name;
+		if(known is null) {
+			if(!ALLOW_NEW_ACCOUNTS) {
+				refuse(state, "there is no account called " + name + " on this server");
+				return;
+			}
+			string salt = random_bytes(16);
+			state.auth.begin_new(name, salt, PBKDF2_ITERATIONS, nonce);
+			send_plain(state, state.auth.challenge_message());
+			return;
+		}
+		state.auth.begin_known(name, hex_to_string(known.salt_hex), known.iterations, nonce, known.stored_key_hex, known.server_key_hex);
+		send_plain(state, state.auth.challenge_message());
+	}
+
+	private void finish_login(peer_state@ state, const string&in proof_hex) {
+		if(state.name.is_empty()) {
+			refuse(state, "send hello before proof");
+			return;
+		}
+		if(!state.auth.verify(proof_hex)) {
+			refuse(state, "that password is not right for " + state.name);
+			return;
+		}
+		welcome(state);
+	}
+
+	private void create_account(peer_state@ state, const string&in keys) {
+		if(state.name.is_empty()) {
+			refuse(state, "send hello before create");
+			return;
+		}
+		if(!ALLOW_NEW_ACCOUNTS) {
+			refuse(state, "this server is not taking new accounts");
+			return;
+		}
+		if(!state.auth.verify(keys)) {
+			refuse(state, "the account could not be created");
+			return;
+		}
+		account@ made = accounts.create(state.name, state.auth.salt_hex, state.auth.iterations, state.auth.stored_key_hex(), state.auth.server_key_hex());
+		if(made is null) {
+			refuse(state, "the account could not be saved");
+			return;
+		}
+		welcome(state);
+	}
+
+	private void welcome(peer_state@ state) {
+		state.session_key = state.auth.session_key();
+		state.authenticated = true;
+		state.epoch = uptime.elapsed;
+		send_plain(state, state.auth.welcome_message());
+		broadcast_system(state.name + " just came online.");
+		send_cue(state, "welcome");
+		for(uint i = 0; i < peers.length(); i++) {
+			if(peers[i] is state || !peers[i].authenticated) continue;
+			send_cue(peers[i], "join");
+		}
+		string greeting = "Welcome, " + state.name + ". ";
+		if(motd.is_empty()) greeting += "The server has no message of the day set.";
+		else greeting += "Server message: " + motd;
+		send_system(state, greeting);
+		send_system(state, "There are " + count_online() + " people online. Press F1 for server information, F2 for the message of the day, and slash to talk.");
+	}
+
+	private void refuse(peer_state@ state, const string&in reason) {
+		send_plain(state, make_wire("error", reason));
+		net.flush();
+		net.disconnect_peer_softly(state.peer);
+	}
+
+	private void drop(peer_state@ state, const string&in reason) {
+		send_plain(state, make_wire("error", reason));
+		net.flush();
+		net.disconnect_peer_softly(state.peer);
+	}
+
+	// ---- what a logged in player can say ------------------------------------------------------
+
+	private void handle_command(peer_state@ state, uint channel, const string&in plaintext) {
+		wire_message@ parsed = parse_wire(plaintext);
+		if(channel == CHANNEL_CHAT) {
+			if(parsed.command == "say") {
+				if(!allow_message(state)) return;
+				broadcast_chat(chat_line(state.name, parsed.rest));
+				broadcast_cue("chat");
+			} else if(parsed.command == "emote") {
+				if(!allow_message(state)) return;
+				broadcast_chat(chat_line(state.name, parsed.rest, true));
+				broadcast_cue("chat");
+			}
+			return;
+		}
+		if(channel != CHANNEL_SYSTEM) return;
+		if(parsed.command == "disconnect") {
+			send_system(state, "Goodbye.");
+			net.flush();
+			net.disconnect_peer_softly(state.peer);
+			return;
+		}
+		if(parsed.command == "serverinfo") {
+			send_system(state, "The server has been running for " + readable_duration(uptime.elapsed) + ". There are " + count_online() + " people online, and " + accounts.count() + " accounts.");
+			return;
+		}
+		if(parsed.command == "motd") {
+			if(motd.is_empty()) send_system(state, "The server has no message of the day set.");
+			else send_system(state, "Server message: " + motd);
+			return;
+		}
+		if(parsed.command == "who") {
+			send_system(state, "Online: " + online_names() + ".");
+			return;
+		}
+	}
+
+	// A player who sends faster than a person can type is flooding, so their message is dropped and
+	// they are told once per window.
+	private bool allow_message(peer_state@ state) {
+		if(state.recent_window.elapsed >= 2000) {
+			state.recent_window.restart();
+			state.recent_messages = 0;
+		}
+		state.recent_messages++;
+		if(state.recent_messages > 5) {
+			if(state.recent_messages == 6) send_system(state, "Slow down a little; messages are being dropped.");
+			return false;
+		}
+		return true;
+	}
+
+	// ---- sending ------------------------------------------------------------------------------
+
+	void send_plain(peer_state@ state, const string&in line) {
+		net.send(state.peer, line, CHANNEL_SYSTEM, true);
+	}
+
+	void send_system(peer_state@ state, const string&in text) {
+		if(!state.authenticated) return;
+		net.send(state.peer, packet_seal(state.session_key, make_wire("system", text)), CHANNEL_SYSTEM, true);
+	}
+
+	void send_cue(peer_state@ state, const string&in cue) {
+		if(!state.authenticated) return;
+		net.send(state.peer, packet_seal(state.session_key, make_wire("cue", cue)), CHANNEL_CUE, true);
+	}
+
+	void broadcast_chat(const string&in line) {
+		for(uint i = 0; i < peers.length(); i++) {
+			if(!peers[i].authenticated) continue;
+			net.send(peers[i].peer, packet_seal(peers[i].session_key, make_wire("chat", line)), CHANNEL_CHAT, true);
+		}
+	}
+
+	void broadcast_system(const string&in text) {
+		for(uint i = 0; i < peers.length(); i++) send_system(peers[i], text);
+	}
+
+	void broadcast_cue(const string&in cue) {
+		for(uint i = 0; i < peers.length(); i++) send_cue(peers[i], cue);
+	}
+
+	// ---- bookkeeping --------------------------------------------------------------------------
+
+	peer_state@ find(uint64 peer_id) {
+		for(uint i = 0; i < peers.length(); i++) {
+			if(peers[i].peer == peer_id) return peers[i];
+		}
+		return null;
+	}
+
+	peer_state@ find_name(const string&in name) {
+		for(uint i = 0; i < peers.length(); i++) {
+			if(peers[i].authenticated && peers[i].name.lower() == name.lower()) return peers[i];
+		}
+		return null;
+	}
+
+	private int index_of(uint64 peer_id) {
+		for(uint i = 0; i < peers.length(); i++) {
+			if(peers[i].peer == peer_id) return int(i);
+		}
+		return -1;
+	}
+
+	int count_online() {
+		int total = 0;
+		for(uint i = 0; i < peers.length(); i++) {
+			if(peers[i].authenticated) total++;
+		}
+		return total;
+	}
+
+	string online_names() {
+		string names;
+		for(uint i = 0; i < peers.length(); i++) {
+			if(!peers[i].authenticated) continue;
+			if(!names.is_empty()) names += ", ";
+			names += peers[i].name;
+		}
+		if(names.is_empty()) return "nobody";
+		return names;
+	}
+}
+
+// "1 hour, 4 minutes and 12 seconds", for the server information reply.
+string readable_duration(uint64 milliseconds) {
+	uint64 seconds = milliseconds / 1000;
+	uint64 minutes = seconds / 60;
+	seconds %= 60;
+	uint64 hours = minutes / 60;
+	minutes %= 60;
+	uint64 days = hours / 24;
+	hours %= 24;
+	string parts;
+	if(days > 0) parts += days + (days == 1 ? " day" : " days");
+	if(hours > 0) {
+		if(!parts.is_empty()) parts += ", ";
+		parts += hours + (hours == 1 ? " hour" : " hours");
+	}
+	if(minutes > 0) {
+		if(!parts.is_empty()) parts += ", ";
+		parts += minutes + (minutes == 1 ? " minute" : " minutes");
+	}
+	if(seconds > 0 || parts.is_empty()) {
+		if(!parts.is_empty()) parts += " and ";
+		parts += seconds + (seconds == 1 ? " second" : " seconds");
+	}
+	return parts;
+}

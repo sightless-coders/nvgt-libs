@@ -1,0 +1,33 @@
+/* server.nvgt - run the chat server.
+ *
+ * Everything interesting is in chat_server.nvgt; this file starts it, runs the loop and stops it.
+ * Escape quits. The window is only there so the server can be closed like any other program and so
+ * it has somewhere to speak from; it does not need looking at.
+ */
+
+#include "../config.nvgt"
+#include "../shared/speech.nvgt"
+#include "chat_server.nvgt"
+
+chat_server@ server = null;
+
+void main() {
+	show_window(GAME_NAME + " server");
+	@server = chat_server();
+	if(!server.start()) {
+		string problem = "The server could not start: " + server.last_error;
+		print(problem);
+		alert("Server", problem);
+		exit(1);
+	}
+	string started = "Listening on port " + SERVER_PORT + ". " + server.accounts.count() + " accounts on file.";
+	print(started);
+	say(started);
+	while(true) {
+		wait(5);
+		server.tick();
+		if(key_pressed(KEY_ESCAPE)) break;
+	}
+	server.stop();
+	say("Server stopped.");
+}

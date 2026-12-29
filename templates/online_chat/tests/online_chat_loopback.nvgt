@@ -1,0 +1,171 @@
+/* online_chat_loopback.nvgt - a real client and a real server, in one process, over the network.
+ *
+ * This is not a unit test of a function: it starts the actual server, connects the actual client to
+ * it on 127.0.0.1, logs two players in (one of them creating an account), sends a message and reads
+ * it back, and checks that a wrong password is refused. It is the closest thing to two machines that
+ * can be done in one.
+ *
+ * Run it with: nvgt tests/online_chat_loopback.nvgt
+ * It exits with 1 if anything failed.
+ */
+
+#include "../config.nvgt"
+#include "../server/chat_server.nvgt"
+#include "../client/chat_client.nvgt"
+
+const uint16 TEST_PORT = 19951;
+const string TEST_ACCOUNTS = "loopback_accounts.dat";
+const string TEST_MOTD = "motd.svr";
+
+int checks = 0;
+int failures = 0;
+
+void check_true(const string&in what, bool value) {
+	checks++;
+	if(value) {
+		print("ok   " + what + "\n");
+		return;
+	}
+	failures++;
+	print("FAIL " + what + "\n");
+}
+
+void check_contains(const string&in what, const string&in haystack, const string&in needle) {
+	checks++;
+	if(haystack.find_first(needle) >= 0) {
+		print("ok   " + what + "\n");
+		return;
+	}
+	failures++;
+	print("FAIL " + what + ": \"" + needle + "\" not in \"" + haystack + "\"" + "\n");
+}
+
+string join_lines(const string[]&in lines) {
+	string joined;
+	for(uint i = 0; i < lines.length(); i++) {
+		if(!joined.is_empty()) joined += " / ";
+		joined += lines[i];
+	}
+	return joined;
+}
+
+// Runs both sides until the condition is true or the time runs out.
+bool pump_until(chat_server@ server, chat_client@ first, chat_client@ second, bool want_first, bool want_second, uint timeout) {
+	timer limit;
+	limit.restart();
+	while(limit.elapsed < timeout) {
+		wait(5);
+		server.tick();
+		first.tick();
+		if(@second !is null) second.tick();
+		if((!want_first || first.connected()) && (@second is null || !want_second || second.connected())) return true;
+		if(first.state == CLIENT_FAILED) return false;
+		if(@second !is null && second.state == CLIENT_FAILED) return false;
+	}
+	return false;
+}
+
+void drain(chat_server@ server, chat_client@ player) {
+	for(int i = 0; i < 20; i++) {
+		wait(5);
+		server.tick();
+		player.tick();
+	}
+}
+
+void main() {
+	// A fresh accounts file every run, so the test does not depend on what a previous run left.
+	if(file_exists(TEST_ACCOUNTS)) {
+		file remove_accounts;
+		remove_accounts.open(TEST_ACCOUNTS, "w");
+		remove_accounts.close();
+	}
+
+	chat_server server;
+	server.port = TEST_PORT;
+	server.accounts_path = TEST_ACCOUNTS;
+	server.motd_path = TEST_MOTD;
+	check_true("the server starts listening", server.start());
+
+	chat_client alice;
+	check_true("alice starts connecting", alice.connect_to("127.0.0.1", TEST_PORT, "alice", "alice's password"));
+	check_true("alice logs in", pump_until(server, alice, null, true, false, 30000));
+	check_true("alice is ready", alice.connected());
+	check_true("the server has one player", server.count_online() == 1);
+	check_true("an account was created for alice", server.accounts.find("alice") !is null);
+
+	drain(server, alice);
+	string[] alice_system = alice.take_system();
+	check_contains("alice is greeted with the message of the day", join_lines(alice_system), "message of the day");
+
+	chat_client bob;
+	check_true("bob starts connecting", bob.connect_to("127.0.0.1", TEST_PORT, "bob", "bob's password"));
+	check_true("bob logs in", pump_until(server, bob, alice, true, true, 30000));
+	check_true("the server has two players", server.count_online() == 2);
+
+	drain(server, alice);
+	alice_system = alice.take_system();
+	check_contains("alice is told bob came online", join_lines(alice_system), "bob just came online");
+
+	check_true("alice can send a chat message", alice.send_chat("hello bob, can you see this?"));
+	drain(server, bob);
+	string[] bob_chat = bob.take_chat();
+	check_contains("bob receives the chat message", join_lines(bob_chat), "alice says, hello bob, can you see this?");
+
+	check_true("bob can send an action", bob.send_emote("waves"));
+	drain(server, alice);
+	string[] alice_chat = alice.take_chat();
+	check_contains("alice receives the action", join_lines(alice_chat), "bob waves");
+
+	// Bob leaves, then tries to get back in with the wrong password. The account exists now, so the
+	// server has to check the proof rather than let a new one be made.
+	bob.disconnect_now();
+	drain(server, alice);
+	alice_system = alice.take_system();
+	check_contains("alice is told bob went offline", join_lines(alice_system), "bob went offline");
+	check_true("the server has one player again", server.count_online() == 1);
+
+	chat_client impostor;
+	impostor.connect_to("127.0.0.1", TEST_PORT, "bob", "not bob's password");
+	pump_until(server, impostor, null, true, false, 30000);
+	check_true("the wrong password is refused", impostor.state == CLIENT_FAILED);
+	check_contains("the refusal says why", impostor.error, "password");
+	check_true("the real alice is still online", server.count_online() == 1);
+
+	// The same account with the right password works from what was written to disk, which is what a
+	// later session does.
+	chat_client bob_again;
+	bob_again.connect_to("127.0.0.1", TEST_PORT, "bob", "bob's password");
+	check_true("an account made earlier logs in again", pump_until(server, bob_again, null, true, false, 30000));
+	check_true("bob is ready again", bob_again.connected());
+
+	// And a name that is already online cannot be taken by a second connection.
+	chat_client duplicate;
+	duplicate.connect_to("127.0.0.1", TEST_PORT, "alice", "alice's password");
+	pump_until(server, duplicate, null, true, false, 30000);
+	check_true("a name already online cannot log in twice", duplicate.state == CLIENT_FAILED);
+	check_contains("the duplicate is told why", duplicate.error, "already online");
+
+	// The accounts file must not hold the password, or anything that can be typed back in as one.
+	file accounts_file;
+	check_true("the accounts file exists", accounts_file.open(TEST_ACCOUNTS, "r"));
+	string stored = accounts_file.read();
+	accounts_file.close();
+	check_true("the accounts file does not contain the password", stored.find_first("bob's password") < 0);
+	check_true("the accounts file has an entry for alice", stored.find_first("alice|") >= 0);
+
+	// Server information comes back over the sealed channel.
+	alice.request_serverinfo();
+	drain(server, alice);
+	alice_system = alice.take_system();
+	check_contains("server information arrives", join_lines(alice_system), "has been running for");
+
+	bob_again.disconnect_now();
+	alice.disconnect_now();
+	server.stop();
+	check_true("the server has no players after everyone leaves", server.count_online() == 0);
+
+	print("" + "\n");
+	print(checks + " checks, " + failures + " failed" + "\n");
+	exit(failures == 0 ? 0 : 1);
+}

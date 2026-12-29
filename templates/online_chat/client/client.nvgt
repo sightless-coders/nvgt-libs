@@ -1,0 +1,179 @@
+/* client.nvgt - the chat client: a menu, a name, a password, and then the chat.
+ *
+ * The keys are the old template's, because they were the good part:
+ *
+ *   slash            say something (enter sends, escape cancels)
+ *   comma, period    previous and next line in the buffer, with shift for the top and bottom
+ *   left and right bracket   previous and next buffer
+ *   shift C          copy the line you are on
+ *   shift M          mute or unmute the buffer you are on
+ *   F1               server information
+ *   F2               the message of the day
+ *   escape           disconnect and go back to the menu
+ *
+ * A line starting with a slash is a command: /who, /motd, /serverinfo, /me, /help, /quit.
+ */
+
+#include "../config.nvgt"
+#include "../shared/speech.nvgt"
+#include "../shared/wire.nvgt"
+#include "sounds.nvgt"
+#include "chat_buffer.nvgt"
+#include "text_input.nvgt"
+#include "chat_client.nvgt"
+#include "menu.nvgt"
+
+chat_client@ client = null;
+buffer_set buffers;
+text_input input;
+string player_name = "";
+
+void main() {
+	show_window(GAME_NAME);
+	// NVGT's menu makes a sound object whether or not it has anything to play, so a machine with no
+	// audio output cannot run it. Say that plainly instead of dying with an engine exception.
+	if(!audio_available()) {
+		string problem = "No audio output device was found, so the chat client cannot start.";
+		print(problem + "\n");
+		alert("No audio", problem);
+		exit(1);
+	}
+	@client = chat_client();
+	prepare_menu();
+	start_menu_music();
+	main_menu();
+}
+
+void main_menu() {
+	while(true) {
+		menu.reset(false);
+		menu.add_item_tts("Connect to the server", "connect");
+		menu.add_item_tts("Set your name", "name");
+		menu.add_item_tts("Quit", "quit");
+		int choice = menu.run(GAME_NAME + " main menu", true);
+		string item = menu.get_item_name(choice);
+		if(item == "connect") {
+			if(connect_to_server()) play();
+		} else if(item == "name") {
+			ask_name();
+		} else if(item == "quit") {
+			menu.fade_music(20);
+			wait(250);
+			exit();
+		}
+	}
+}
+
+void ask_name() {
+	string entered = input.read("Enter the name you want other players to see. Two to twenty letters, numbers, dashes or underscores.");
+	if(entered.is_empty()) {
+		say("No name entered.");
+		return;
+	}
+	if(!valid_name(entered)) {
+		say("That name cannot be used. Use two to twenty letters, numbers, dashes or underscores, with no spaces.");
+		return;
+	}
+	player_name = entered;
+	say("Your name is now " + player_name + ".");
+}
+
+bool connect_to_server() {
+	if(player_name.is_empty()) ask_name();
+	if(player_name.is_empty()) return false;
+	string password = input.read("Enter your password for " + player_name + ". The first time, this creates the account.", true);
+	if(password.is_empty()) {
+		say("A password is needed to log in.");
+		return false;
+	}
+	say("Connecting to " + SERVER_HOST + " on port " + SERVER_PORT + ".");
+	if(!client.connect_to(SERVER_HOST, SERVER_PORT, player_name, password)) {
+		say(client.error);
+		return false;
+	}
+	buffers = buffer_set();
+	timer patience;
+	patience.restart();
+	while(client.state == CLIENT_CONNECTING || client.state == CLIENT_LOGGING_IN) {
+		wait(5);
+		client.tick();
+		if(patience.elapsed > 20000) {
+			client.disconnect_now();
+			say("The server did not answer. It may be down, or the address and port may be wrong.");
+			return false;
+		}
+	}
+	if(client.state != CLIENT_READY) {
+		say(client.error);
+		client.disconnect_now();
+		return false;
+	}
+	return true;
+}
+
+void play() {
+	say("Connected. Press slash to say something, F1 for server information, F2 for the message of the day, and escape to leave.");
+	while(true) {
+		wait(5);
+		client.tick();
+		string[] cues = client.take_cues();
+		for(uint i = 0; i < cues.length(); i++) play_cue(cues[i]);
+		string[] chats = client.take_chat();
+		for(uint i = 0; i < chats.length(); i++) buffers.add_item("chats", chats[i]);
+		string[] systems = client.take_system();
+		for(uint i = 0; i < systems.length(); i++) buffers.add_item("misc", systems[i]);
+		if(client.state != CLIENT_READY) {
+			say(client.error);
+			client.disconnect_now();
+			return;
+		}
+		if(key_pressed(KEY_ESCAPE)) {
+			say("Disconnecting.");
+			client.disconnect_now();
+			return;
+		}
+		if(key_pressed(KEY_F1)) client.request_serverinfo();
+		if(key_pressed(KEY_F2)) client.request_motd();
+		if(key_pressed(KEY_LEFTBRACKET)) buffers.previous_buffer();
+		if(key_pressed(KEY_RIGHTBRACKET)) buffers.next_buffer();
+		if(key_pressed(KEY_COMMA)) {
+			if(shift_down()) buffers.top_item();
+			else buffers.previous_item();
+		}
+		if(key_pressed(KEY_PERIOD)) {
+			if(shift_down()) buffers.bottom_item();
+			else buffers.next_item();
+		}
+		if(key_pressed(KEY_C) && shift_down()) buffers.copy_item();
+		if(key_pressed(KEY_M) && shift_down()) buffers.toggle_mute();
+		if(key_pressed(KEY_SLASH)) type_something();
+	}
+}
+
+void type_something() {
+	string typed = input.read("Say something. Enter sends it, escape cancels.");
+	if(typed.is_empty()) return;
+	if(typed.substr(0, 1) == "/") {
+		run_command(typed);
+		return;
+	}
+	if(!client.send_chat(typed)) say("That could not be sent.");
+}
+
+void run_command(const string&in line) {
+	wire_message@ command = parse_wire(line.substr(1));
+	if(command.command == "who") client.request_who();
+	else if(command.command == "motd") client.request_motd();
+	else if(command.command == "serverinfo") client.request_serverinfo();
+	else if(command.command == "me") {
+		if(command.rest.is_empty()) say("Use slash me followed by what you are doing.");
+		else client.send_emote(command.rest);
+	} else if(command.command == "quit") {
+		say("Disconnecting.");
+		client.disconnect_now();
+	} else if(command.command == "help") {
+		say("Slash who lists who is online. Slash motd repeats the message of the day. Slash serverinfo tells you how long the server has been up. Slash me does an action. Slash quit leaves. Slash help says this.");
+	} else {
+		say("There is no command called " + command.command + ".");
+	}
+}

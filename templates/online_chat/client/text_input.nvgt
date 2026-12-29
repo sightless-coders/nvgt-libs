@@ -1,0 +1,185 @@
+/* text_input.nvgt - a one line editor that speaks as you type.
+ *
+ * This is what a player uses to say something, so it has to work with a screen reader and nothing
+ * else: every character is spoken as it is entered, backspace says what it removed, and a secret
+ * field says "star" instead of the character.
+ *
+ * Keys: printable characters insert, backspace and delete remove, left and right move (hold them to
+ * repeat), home and end jump, control V pastes, enter finishes and escape cancels.
+ */
+
+#include "../shared/speech.nvgt"
+
+class text_input {
+	string text;
+	int cursor;
+	bool secret;
+	timer repeat_timer;
+	int held_key;
+	int repeat_delay;
+
+	text_input() {
+		cursor = 0;
+		secret = false;
+		held_key = 0;
+		repeat_delay = 400;
+	}
+
+	// Returns what was typed, or an empty string if the player pressed escape.
+	string read(const string&in prompt, bool is_secret = false, const string&in starting_text = "") {
+		text = starting_text;
+		cursor = text.length();
+		secret = is_secret;
+		say(prompt);
+		while(true) {
+			wait(5);
+			string typed = string(get_characters());
+			for(uint i = 0; i < typed.length(); i++) {
+				string character = typed.substr(i, 1);
+				uint8 byte = character_to_ascii(character);
+				if(byte < 32 || byte == 127) continue;
+				insert(character);
+			}
+			if(key_pressed(KEY_RETURN)) {
+				string finished = text;
+				say(finished.is_empty() ? "Nothing entered." : "Entered.");
+				return finished;
+			}
+			if(key_pressed(KEY_ESCAPE)) {
+				say("Cancelled.");
+				return "";
+			}
+			if(key_pressed(KEY_HOME)) {
+				cursor = 0;
+				announce_cursor();
+			}
+			if(key_pressed(KEY_END)) {
+				cursor = text.length();
+				announce_cursor();
+			}
+			if(control_down() && key_pressed(KEY_V)) paste();
+			if(repeating(KEY_BACK) && cursor > 0) {
+				cursor--;
+				string removed = text.substr(cursor, 1);
+				text.erase(cursor, 1);
+				say(secret ? "star" : spoken(removed), true);
+			}
+			if(repeating(KEY_DELETE) && cursor < int(text.length())) {
+				string removed = text.substr(cursor, 1);
+				text.erase(cursor, 1);
+				say(secret ? "star" : spoken(removed), true);
+			}
+			if(repeating(KEY_LEFT) && cursor > 0) {
+				cursor--;
+				announce_cursor();
+			}
+			if(repeating(KEY_RIGHT) && cursor < int(text.length())) {
+				cursor++;
+				announce_cursor();
+			}
+		}
+		return "";
+	}
+
+	private void insert(const string&in character) {
+		if(cursor < 0) cursor = 0;
+		if(cursor > int(text.length())) cursor = text.length();
+		text.insert(cursor, character);
+		cursor++;
+		say(secret ? "star" : spoken(character), true);
+	}
+
+	private void paste() {
+		string pasted = clipboard_get_text();
+		if(pasted.is_empty()) return;
+		for(uint i = 0; i < pasted.length(); i++) {
+			string character = pasted.substr(i, 1);
+			uint8 byte = character_to_ascii(character);
+			if(byte < 32) continue;
+			text.insert(cursor, character);
+			cursor++;
+		}
+		say("Pasted " + pasted.length() + " characters.");
+	}
+
+	// True on the first press and then at the keyboard repeat rate while the key is held.
+	private bool repeating(int key) {
+		if(!key_down(key)) {
+			if(held_key == key) held_key = 0;
+			return false;
+		}
+		if(held_key != key) {
+			held_key = key;
+			repeat_timer.restart();
+			repeat_delay = 400;
+			return true;
+		}
+		if(repeat_timer.elapsed < uint(repeat_delay)) return false;
+		repeat_timer.restart();
+		if(repeat_delay > 40) repeat_delay = 40;
+		return true;
+	}
+
+	private void announce_cursor() {
+		if(secret) {
+			say("star", true);
+			return;
+		}
+		if(text.is_empty()) {
+			say("Empty", true);
+			return;
+		}
+		if(cursor <= 0) {
+			say("Start of text", true);
+			return;
+		}
+		say(spoken(text.substr(cursor - 1, 1)), true);
+	}
+
+	// A character as a screen reader should say it, for the ones that are not their own name.
+	private string spoken(const string&in character) {
+		if(character == " ") return "space";
+		if(character == "\t") return "tab";
+		if(character == "-") return "dash";
+		if(character == "_") return "underscore";
+		if(character == ".") return "period";
+		if(character == ",") return "comma";
+		if(character == "/") return "slash";
+		if(character == "\\") return "backslash";
+		if(character == "'") return "apostrophe";
+		if(character == "\"") return "quote";
+		if(character == "!") return "exclamation mark";
+		if(character == "?") return "question mark";
+		if(character == ":") return "colon";
+		if(character == ";") return "semicolon";
+		if(character == "@") return "at";
+		if(character == "#") return "number sign";
+		if(character == "$") return "dollar";
+		if(character == "%") return "percent";
+		if(character == "&") return "ampersand";
+		if(character == "*") return "star";
+		if(character == "+") return "plus";
+		if(character == "=") return "equals";
+		if(character == "(") return "left paren";
+		if(character == ")") return "right paren";
+		if(character == "[") return "left bracket";
+		if(character == "]") return "right bracket";
+		if(character == "{") return "left brace";
+		if(character == "}") return "right brace";
+		if(character == "<") return "less than";
+		if(character == ">") return "greater than";
+		if(character == "|") return "bar";
+		if(character == "^") return "caret";
+		if(character == "~") return "tilde";
+		if(character == "`") return "grave";
+		return character;
+	}
+}
+
+bool control_down() {
+	return key_down(KEY_LCTRL) || key_down(KEY_RCTRL);
+}
+
+bool shift_down() {
+	return key_down(KEY_LSHIFT) || key_down(KEY_RSHIFT);
+}

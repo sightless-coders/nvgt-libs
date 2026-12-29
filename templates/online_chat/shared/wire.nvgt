@@ -1,0 +1,125 @@
+/* wire.nvgt - the message shape the client and the server agree on.
+ *
+ * Every packet is one line of text: a command word, then a space, then the rest. The rest is never
+ * split by the receiver, so chat text can contain spaces, punctuation and anything else the player
+ * types. Nothing is escaped and nothing is quoted, which is the whole reason the shape is this
+ * simple: the first word is a command from a fixed list, and everything after it belongs to that
+ * command.
+ *
+ *   hello <name>                        client asks to log in
+ *   challenge <salt> <iterations> <nonce>   server: this name exists, here is its salt
+ *   new <salt> <iterations> <nonce>     server: this name is free, it will be created
+ *   proof <hex>                         client proves it knows the password
+ *   create <stored> <server>            client registers a new account
+ *   welcome <hex>                       server proves it knows the password too
+ *   error <text>                        either side: something went wrong
+ *
+ * After the welcome, every packet on every channel is sealed (see crypto.nvgt) and carries one of:
+ *
+ *   say <text>          channel 1, a chat message from the player
+ *   chat <line>         channel 1, a finished line to show, already credited to a name
+ *   system <text>       channel 0, server chatter: joins, leaves, motd, serverinfo
+ *   cue <name>          channel 2, a sound to play: chat, join, leave, welcome, online
+ */
+
+const int CHANNEL_SYSTEM = 0;
+const int CHANNEL_CHAT = 1;
+const int CHANNEL_CUE = 2;
+
+const uint MIN_NAME_LENGTH = 2;
+const uint MAX_NAME_LENGTH = 20;
+const uint MAX_CHAT_LENGTH = 500;
+const uint MAX_PACKET_LENGTH = 4096;
+
+class wire_message {
+	string command;
+	string rest;
+}
+
+// Splits one line into its command word and the rest. The rest is left exactly as it arrived apart
+// from surrounding whitespace.
+wire_message@ parse_wire(const string&in raw) {
+	wire_message@ message = wire_message();
+	string line = raw.trim_whitespace();
+	int space = line.find_first(" ");
+	if(space < 0) {
+		message.command = line.lower();
+		message.rest = "";
+	} else {
+		message.command = line.substr(0, space).lower();
+		message.rest = line.substr(space + 1);
+	}
+	return message;
+}
+
+string make_wire(const string&in command, const string&in rest = "") {
+	if(rest.is_empty()) return command;
+	return command + " " + rest;
+}
+
+// A name is what other players see and what the accounts file is keyed on, so it is kept to
+// characters that survive a round trip through a file, a log and a screen reader.
+bool valid_name(const string&in name) {
+	if(name.length() < MIN_NAME_LENGTH || name.length() > MAX_NAME_LENGTH) return false;
+	for(uint i = 0; i < name.length(); i++) {
+		uint8 byte = character_to_ascii(name.substr(i, 1));
+		bool letter = (byte >= 0x61 && byte <= 0x7a) || (byte >= 0x41 && byte <= 0x5a);
+		bool digit = (byte >= 0x30 && byte <= 0x39);
+		if(!letter && !digit && byte != 0x5f && byte != 0x2d) return false;
+	}
+	return true;
+}
+
+// Removes control characters and trims the ends. Everything a player types passes through here
+// before it is stored, sent or printed, so a message cannot smuggle a newline into a log or a
+// terminal.
+string sanitise(const string&in text) {
+	string result;
+	for(uint i = 0; i < text.length(); i++) {
+		uint8 byte = character_to_ascii(text.substr(i, 1));
+		if(byte >= 32 || byte == 9) result += ascii_to_character(byte);
+	}
+	return result.trim_whitespace();
+}
+
+// The line the server sends to everyone. The name comes from the server's own list of who is
+// connected, never from the message, so a player cannot type someone else's name and have it look
+// like them.
+string chat_line(const string&in name, const string&in text, bool action = false) {
+	string cleaned = sanitise(text);
+	if(cleaned.length() > MAX_CHAT_LENGTH) cleaned = cleaned.substr(0, MAX_CHAT_LENGTH);
+	if(action) return name + " " + cleaned;
+	return name + " says, " + cleaned;
+}
+
+// Splits on runs of spaces, dropping empty pieces. Used for the short fixed length fields of the
+// handshake, never for chat text.
+string[] split_words(const string&in text) {
+	string[] words;
+	string current;
+	for(uint i = 0; i < text.length(); i++) {
+		string character = text.substr(i, 1);
+		if(character == " " || character == "\t") {
+			if(!current.is_empty()) {
+				words.insert_last(current);
+				current = "";
+			}
+			continue;
+		}
+		current += character;
+	}
+	if(!current.is_empty()) words.insert_last(current);
+	return words;
+}
+
+// A whole number written in decimal, or 0 if the text is not one.
+uint text_to_uint(const string&in text) {
+	uint value = 0;
+	if(text.is_empty()) return 0;
+	for(uint i = 0; i < text.length(); i++) {
+		uint8 byte = character_to_ascii(text.substr(i, 1));
+		if(byte < 0x30 || byte > 0x39) return 0;
+		value = value * 10 + uint(byte - 0x30);
+	}
+	return value;
+}
