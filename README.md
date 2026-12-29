@@ -25,6 +25,8 @@ script, `#include` what you need, and add `using namespace caepy;`.
   form/group design come from there.
 - `j3d.linePointIntersection` is credited inside the original archive to **"Bammer"**.
 - `linedist` is **Sun's** Java `Line2D` maths, carried through the same chain.
+- `nv_form` is **Ivan Soto's** library, carried here unmodified under his MIT licence (2025), with
+  his documentation and his own test scripts.
 
 The original CAEpy archive carried no licence file and no author name. CK Marion gave
 permission for this port and for it to live here; the upstream BGT material was
@@ -39,8 +41,8 @@ include/            one .nvgt per CAEpy .py module, plus achievement, audioutils
                     dice, dlg_seens, door, downloader, dynamic_menu_pro, events_and_parcers,
                     grid_cursor, hip,
                     joystick_helpers,
-                    game_map, game_object, hazard, map, music_system, platform_map, scoreboard,
-                    wall_tones,
+                    game_map, game_object, hazard, map, music_system, nv_form/ (Ivan Soto's form
+                    library, a directory of its own), platform_map, scoreboard, wall_tones,
                     weapons, weapons_simple and game_skeleton
 examples/sound_maze/ a small playable game built on the framework
 examples/game_skeleton/ the skeleton game, with its sounds
@@ -914,6 +916,59 @@ from `start_game()`.
 gravity and the jump arc, the jump cap, walls, the camera stopping at the edges, picking things
 up, an enemy costing health once per cooldown, the door changing level, a pit costing health, the
 lava killing, and a jump playing its sound through a pool that records instead of playing.
+
+## nv_form: Ivan Soto's form library
+
+A modern replacement for NVGT's legacy `form`, written by **Ivan Soto** and carried here unmodified
+under his MIT licence, 2025. The licence text is at `include/nv_form/LICENSE.txt`, his own README and
+changelog sit beside it, and the per-method documentation he wrote is in `docs/nv_form`.
+
+It is a directory rather than one file, so it is included with its path:
+
+```
+#include "nv_form/form.nvgt"
+```
+
+What it gives a game:
+
+- Twelve controls added by name: `add_button`, `add_link`, `add_input`, `add_spin`, `add_checkbox`,
+  `add_list`, `add_switch`, `add_slider`, `add_progress_bar`, `add_tree_view`, `add_table` and
+  `add_keyboard_area`. Each returns the control, so it can be set up further.
+- A tab control with pages, a context menu a control can carry, and a suggestion manager for
+  autocompletion. Those three are made directly rather than through an `add_` helper.
+- An event dispatcher on every control (focus gained and lost, fire, input), a callback per control,
+  and a `background_callback` on the form itself.
+- Shortcuts parsed from key names: `parse_nv_shortcut("Ctrl+Shift+A")`, with double and triple taps
+  written `Ctrl+A*2`. A control can be given one, and the form routes key presses to it.
+- Per-control speech flags, a keyboard echo the form pushes into its inputs, a cursor and selection
+  model with copy, cut and paste permissions, password masking, read only and multiline fields, and
+  a maximum length counted in characters rather than bytes.
+- Error codes: every refusal sets one and `get_last_error` reports the newest. The form does not
+  throw.
+
+How it was checked here. Compiler NVGT 0.90.0-dev built 15 December 2026. All six of Ivan's own
+scripts build against it and are kept in `examples/nv_form`. `tests/nv_form_selftest.nvgt` runs 82
+checks in CI with the other selftests: the control list, ids, types, positions, the primary and
+cancel flags, a full form, focus and navigation including wrap and hidden controls, the shortcut
+parser, the list, table, tree, switch, slider, progress bar and input field, and the error codes.
+
+It opens a form window with the screen title left alone and silent set, which is what makes the
+control list reachable: `add_control` refuses to work before a window exists. That works with no
+display. What it cannot check is anything that needs a real window, a key press or a speaker. The
+progress bar's update tone is one of those: this machine has no audio device, so the tone is
+reported as a skip rather than quietly passed. Behaviour under real keys is Ivan's own scripts' job,
+on a machine with a display.
+
+Two things worth knowing that are not bugs:
+
+- `get_selections()` on a list box is declared as a property but only compiles when it is called
+  with parentheses in this build.
+- His documentation names the shortcut parser `nv_parse_shortcut` in the page title and the file
+  name; the function itself is `parse_nv_shortcut`.
+
+Nothing in the library was changed. The only edit to his files is the include path at the top of his
+six scripts, which moved from `tests/` to `examples/nv_form/` and now points at
+`../../include/nv_form/form.nvgt`.
 
 ## platform_map
 

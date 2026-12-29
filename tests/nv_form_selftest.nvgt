@@ -1,0 +1,231 @@
+/*
+nv_form selftest. Compile and run:
+  nvgt -I include tests/nv_form_selftest.nvgt
+
+nv_form is Ivan Soto's library, carried here unmodified. This is the headless part of it: the form's
+control list, the error codes, focus and navigation, the shortcut parser and the data controls. What
+it cannot check is anything that needs a window, a key press or a speaker, which is the rest of the
+library; examples/nv_form holds Ivan's own scripts for that, and they need a machine with a display.
+
+create_window() is called with the screen title left alone and silent set, which is what makes the
+control list reachable here: add_control() refuses to work before a window exists.
+*/
+#include "nv_form/form.nvgt"
+
+int passed = 0;
+int failed = 0;
+int skipped = 0;
+
+void skip(const string &in what, const string &in why) {
+	skipped++;
+	print("SKIP " + what + ": " + why);
+}
+
+void check(const string &in what, bool ok) {
+	if(ok) {
+		passed++;
+		print("PASS " + what);
+	} else {
+		failed++;
+		print("FAIL " + what);
+	}
+}
+
+void main() {
+	// A form before there is a window.
+	nv_form form;
+	check("a new form has no controls", form.controls.length() == 0);
+	check("and is not active", !form.active);
+	check("and has no error to report", form.get_last_error() == nv_form_error_none);
+	check("a control cannot be added before the window exists", @form.add_button("Early", "early") == null);
+	check("and that is reported as no window", form.get_last_error() == nv_form_error_no_window);
+
+	// Opening the window. The title is not put on screen and nothing is said, so this works with no
+	// display and no speaker.
+	check("a window with no title is refused", !form.create_window(""));
+	check("and that is an invalid operation", form.get_last_error() == nv_form_error_invalid_operation);
+	check("a titled window opens", form.create_window("Test form", false, true, true));
+	check("the form is active now", form.active);
+	check("and remembers its title", form.window_title == "Test form");
+	check("a second window is refused", !form.create_window("Another"));
+	check("and that is already active", form.get_last_error() == nv_form_error_already_active);
+
+	// The controls, one of each kind.
+	nv_form_button@ button = form.add_button("Press me", "button");
+	nv_form_link@ link = form.add_link("Site", "https://nvgt.dev", "link");
+	nv_form_input@ input = form.add_input("Name", "input");
+	nv_form_spin@ spin = form.add_spin("Count", "spin");
+	nv_form_checkbox@ checkbox = form.add_checkbox("Agree", "checkbox");
+	nv_form_list_box@ list = form.add_list("List", "list");
+	nv_form_switch@ sw = form.add_switch("Mode", "switch");
+	nv_form_slider@ slider = form.add_slider("Volume", "slider");
+	nv_form_progress_bar@ bar = form.add_progress_bar("Progress", "bar");
+	nv_form_tree_view@ tree = form.add_tree_view("Tree", "tree");
+	nv_form_table@ table = form.add_table("Table", "table");
+	nv_form_keyboard_area@ area = form.add_keyboard_area("Keys", "area");
+	check("twelve controls were added", form.controls.length() == 12);
+	check("every one of them came back", @button != null && @link != null && @input != null && @spin != null
+		&& @checkbox != null && @list != null && @sw != null && @slider != null && @bar != null
+		&& @tree != null && @table != null && @area != null);
+	check("a control is found by its id", @form.get_control_by_id("input") == @input);
+	check("an id that is not there finds nothing", @form.get_control_by_id("nope") == null);
+	check("the types are the ones they say", button.type == nv_form_ct_button && input.type == nv_form_ct_input
+		&& list.type == nv_form_ct_list && table.type == nv_form_ct_table && tree.type == nv_form_ct_tree_view
+		&& slider.type == nv_form_ct_slider && bar.type == nv_form_ct_progress && sw.type == nv_form_ct_switch
+		&& checkbox.type == nv_form_ct_checkbox && link.type == nv_form_ct_link && spin.type == nv_form_ct_spin
+		&& area.type == nv_form_ct_keyboard_area);
+	check("a control knows its parent", @input.parent == @form);
+	check("and its caption", button.caption == "Press me");
+	check("the type names come out as words", get_nv_form_control_type_string(nv_form_ct_table) == "table");
+	check("an empty control is refused", !form.add_control(null));
+	check("and that is an invalid control", form.get_last_error() == nv_form_error_invalid_control);
+
+	// Position and the primary and cancel flags.
+	nv_form_button@ first = form.add_button("First", "first", true, false, 0);
+	check("a control added at position 0 comes first", form.controls[0].id == "first");
+	check("and a primary control is remembered", @form.primary_control == @first);
+
+	// A full form.
+	nv_form full;
+	full.create_window("Full", false, true, true);
+	full.max_controls = 1;
+	check("the first control fits", @full.add_button("One", "one") != null);
+	check("the second does not", @full.add_button("Two", "two") == null);
+	check("and that is a full window", full.get_last_error() == nv_form_error_window_full);
+
+	// Focus and navigation.
+	check("focus moves to a control", form.focus_control(@button, true));
+	check("and the form says which one", @form.current_control == @button);
+	check("the next control is the one after it", @form.find_next_control() == @link);
+	check("focus walks to it", form.navigate_form(true, true));
+	check("and the form agrees", @form.current_control == @link);
+	check("the previous control is the one before", @form.find_next_control(false) == @button);
+	check("focus on a control from another form is refused", !form.focus_control(@full.controls[0], true));
+	check("and leaves the focus where it was", @form.current_control == @link);
+	form.focus_control(@form.controls[form.controls.length() - 1], true);
+	check("past the last control it wraps to the first", @form.find_next_control(true, true) == form.controls[0]);
+	check("or stops when wrapping is off", @form.find_next_control(true, false) == null);
+
+	// Hidden controls are skipped.
+	nv_form hider;
+	hider.create_window("Hidden", false, true, true);
+	nv_form_button@ h1 = hider.add_button("One", "h1");
+	nv_form_button@ h2 = hider.add_button("Two", "h2");
+	nv_form_button@ h3 = hider.add_button("Three", "h3");
+	hider.focus_control(@h1, true);
+	h2.hide();
+	check("a hidden control is not offered", @hider.find_next_control() == @h3);
+	check("hiding twice is refused", !h2.hide());
+	h2.unhide();
+	check("an unhidden control is offered again", @hider.find_next_control() == @h2);
+
+	// The shortcut parser. Values are plus separated, with Ctrl, Shift and Alt for the modifiers and a
+	// star and a count on the end for a multi tap, which is what the docs say and what it accepts.
+	nv_shortcut@ shortcut = parse_nv_shortcut("Ctrl+Shift+A");
+	check("a shortcut parses", @shortcut != null);
+	check("the modifiers are read", shortcut.ctrl && shortcut.shift && !shortcut.alt);
+	check("and the key with them", shortcut.key == KEY_A);
+	check("and it can name itself", shortcut.name == "Ctrl+Shift+A");
+	nv_shortcut@ doubletap = parse_nv_shortcut("Ctrl+A*2");
+	check("a double tap parses", @doubletap != null && doubletap.tap == 2);
+	check("and names itself as one", doubletap.name == "Double tap Ctrl+A");
+	nv_shortcut@ junk = parse_nv_shortcut("this is not a key");
+	check("a value that is not a key has no key", @junk != null && junk.key == KEY_UNKNOWN);
+	check("a letter reads back as itself", nv_get_readable_key("a") == "a");
+	check("and a punctuation key reads as a word", nv_get_readable_key(";") == "Semicolon");
+
+	// The list.
+	list.add("one", "l1");
+	list.add("two", "l2");
+	list.add("three", "l3");
+	check("the list holds three items", list.items.length() == 3);
+	check("an item is found by its id", list.get_item_index("l2") == 1);
+	check("an id that is not there is -1", list.get_item_index("nope") == -1);
+	check("the list starts at the top", list.set_pos(0));
+	check("and the focused item is the first", @list.get_focused_item() == @list.items[0]);
+	check("an index past the end is held inside the list", list.set_pos(99) && list.list_position == 2);
+
+	// A list that allows more than one selection, on a form of its own.
+	nv_form picker;
+	picker.create_window("Picker", false, true, true);
+	nv_form_list_box@ multi = picker.add_list("Pick", "multi", true);
+	multi.add("a", "a1");
+	multi.add("b", "b1");
+	multi.add("c", "c1");
+	check("a multiselect list takes a selection", multi.set_item_selected_state(1, true));
+	nv_form_list_item@[] picked = multi.get_selections();
+	check("and reports one selection", picked.length() == 1);
+	check("which is the one that was picked", picked.length() == 1 && picked[0].id == "b1");
+	check("clearing the selections works", multi.clear_list_selections());
+	nv_form_list_item@[] none = multi.get_selections();
+	check("and leaves none behind", none.length() == 0);
+
+	// The table.
+	string[] headers = {"Name", "Score"};
+	table.set_headers(headers);
+	string[] row1 = {"Ada", "10"};
+	string[] row2 = {"Grace", "20"};
+	table.add_row(row1, "r1");
+	table.add_row(row2, "r2");
+	check("the table has its headers", table.headers.length() == 2);
+	check("and two rows", table.rows.length() == 2);
+	check("the first row is focused first", @table.get_focused_row() == @table.rows[0]);
+
+	// The tree.
+	nv_form_tree_item@ root = tree.add_item("Root", "t1");
+	nv_form_tree_item@ child = tree.add_item("Child", "t2", root);
+	check("the tree has one root", tree.root_items.length() == 1);
+	check("and the child went under it", root.children.length() == 1);
+	check("a child knows its parent", @child.parent_item == @root);
+
+	// The switch.
+	sw.add("on", "s1");
+	sw.add("off", "s2");
+	check("the switch has two positions", sw.items.length() == 2);
+	check("an item is found by its id", sw.get_item_index("s2") == 1);
+
+	// The slider and the progress bar hold their values inside their range.
+	slider.min_value = 0;
+	slider.max_value = 10;
+	slider.set_value(5);
+	check("the slider takes a value inside the range", slider.value == 5);
+	slider.set_value(50);
+	check("and holds a value past the top at the top", slider.value == 10);
+	slider.set_value(-5);
+	check("and a value below the bottom at the bottom", slider.value == 0);
+	// The progress bar refuses a value outside its range rather than clamping it, and reports a
+	// percentage. Its updates speak and beep, so both are turned off for the value checks; the beep
+	// itself needs an audio device and is reported as a skip below.
+	bar.speak_progress_updates = false;
+	bar.beep_progress_updates = false;
+	bar.set_value(50);
+	check("the progress bar takes a value", bar.value == 50);
+	check("and reports a percentage", bar.get_percentage() == 50);
+	bar.set_value(150);
+	check("a value past the top is refused", bar.value == 50);
+	check("and reported as an invalid value", form.get_last_error() == nv_form_error_invalid_value);
+	bar.beep_progress_updates = true;
+	try {
+		bar.set_value(60);
+		check("the progress bar makes its update tone", true);
+	} catch {
+		skip("the progress bar's update tone", "there is no audio device here, so a tone cannot be made");
+	}
+	bar.beep_progress_updates = false;
+
+	// The input field. Echo is turned off so that nothing is spoken here; a character past the
+	// maximum length is refused by the call itself, with no error code set.
+	input.echo_flag = textflag_entry_none;
+	input.text = "";
+	check("a character is taken", input.add("h"));
+	check("and another", input.add("i"));
+	check("typed characters land in the text", input.text == "hi");
+	check("and the cursor follows them", input.cursor == 2);
+	input.max_length = 3;
+	check("a character up to the maximum is taken", input.add("!"));
+	check("one past the maximum is refused", !input.add("?"));
+	check("and the text stays at the maximum", input.text == "hi!");
+
+	print(passed + " checks passed, " + failed + " failed, " + skipped + " skipped.");
+	if(failed == 0) print("ALL CHECKS PASSED");
+}

@@ -1,0 +1,27 @@
+#include "../../include/nv_form/form.nvgt"
+
+void main() {
+	nv_form f;
+	f.create_window("Tree View Test", say_dialog = true);
+	nv_form_tree_view@ tree = f.add_tree_view("Example Tree", "tree1", speak_position = true);
+	nv_form_tree_item@ root1 = tree.add_item("Documents", "docs");
+	tree.add_item("Resume.pdf", "resume", @root1);
+	tree.add_item("Project_Proposal.docx", "proposal", @root1);
+	nv_form_tree_item@ root2 = tree.add_item("Pictures", "pics");
+	nv_form_tree_item@ vacation = tree.add_item("Vacation 2024", "vacation", @root2);
+	tree.add_item("Beach.jpg", "beach", @vacation);
+	tree.add_item("Mountain.jpg", "mountain", @vacation);
+	tree.add_item("Profile_Pic.png", "profile", @root2);
+	nv_form_tree_item@ root3 = tree.add_item("Settings", "settings");
+	nv_form_tree_item@ audio = tree.add_item("Audio Settings", "audio", @root3);
+	tree.add_item("Volume", "vol", @audio);
+	tree.add_item("Mute", "mute", @audio);
+	nv_form_button@ close_btn = f.add_button("Close", "close", cancel = true);
+	@close_btn.shortcut = nv_shortcut(KEY_C, alt = true);
+
+	speak("Tree view test loaded. Use Up and Down to navigate visible items, Right to expand, and Left to collapse or move to parent.");
+
+	while (f.monitor()) {
+		wait(5);
+	}
+}

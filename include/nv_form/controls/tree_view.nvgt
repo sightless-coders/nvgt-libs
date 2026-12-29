@@ -1,0 +1,170 @@
+class nv_form_tree_view: nv_form_control {
+	nv_form_tree_item@[] root_items;
+	nv_form_tree_item@[] visible_items;
+	int list_position = -1;
+	bool speak_position = false;
+	bool pressed = false;
+
+	nv_form_tree_view(nv_form@ parent, const string &in caption, const string &in id = "", bool speak_position = false) {
+		super(caption, id, nv_form_ct_tree_view, @parent);
+		this.speak_position = speak_position;
+	}
+
+	void on_fire() {
+		pressed = true;
+	}
+
+	nv_form_tree_item@ get_focused_item() const property {
+		if (visible_items.length() <= 0 || list_position < 0 || list_position >= visible_items.length()) return null;
+		return visible_items[list_position];
+	}
+
+	void update_visible_items() {
+		visible_items.resize(0);
+		for (uint i = 0; i < root_items.length(); i++) {
+			add_visible_recursive(root_items[i], 0);
+		}
+		if (list_position >= visible_items.length()) list_position = visible_items.length() - 1;
+		if (list_position < 0 && visible_items.length() > 0) list_position = 0;
+	}
+
+	private void add_visible_recursive(nv_form_tree_item@ item, int level) {
+		if (@item == null) return;
+		item.level = level;
+		visible_items.insert_last(item);
+		if (item.expanded && item.children.length() > 0) {
+			for (uint i = 0; i < item.children.length(); i++) {
+				add_visible_recursive(item.children[i], level + 1);
+			}
+		}
+	}
+
+	bool set_pos(int index) {
+		if (visible_items.length() <= 0) return false;
+		if (index < 0) index = 0;
+		if (index >= visible_items.length()) index = visible_items.length() - 1;
+		list_position = index;
+		return true;
+	}
+
+	string speak_tree_item(nv_form_tree_item@ item) {
+		if (@item == null) return "";
+		string[] f;
+		if (item.level > 0) f.insert_last("level " + item.level);
+		f.insert_last(item.text);
+		if (item.children.length() > 0) {
+			f.insert_last(item.expanded ? "expanded" : "collapsed");
+			f.insert_last(item.children.length() + " items");
+		}
+		if (speak_position) f.insert_last((list_position + 1) + " of " + visible_items.length());
+		return join(f, "  ");
+	}
+
+	bool handle_input() {
+		if (visible_items.length() == 0) update_visible_items();
+		if (visible_items.length() == 0) return false;
+
+		if (key_repeating(KEY_UP)) {
+			if (set_pos(list_position - 1)) {
+				speak(speak_tree_item(focused_item));
+			}
+			return true;
+		}
+		if (key_repeating(KEY_DOWN)) {
+			if (set_pos(list_position + 1)) {
+				speak(speak_tree_item(focused_item));
+			}
+			return true;
+		}
+		if (key_repeating(KEY_LEFT)) {
+			nv_form_tree_item@ item = focused_item;
+			if (@item != null) {
+				if (item.expanded && item.children.length() > 0) {
+					item.expanded = false;
+					update_visible_items();
+					speak("collapsed");
+				} else {
+					// Move to parent
+					nv_form_tree_item@ p = item.parent_item;
+					if (@p != null) {
+						for (uint i = 0; i < visible_items.length(); i++) {
+							if (@visible_items[i] == @p) {
+								list_position = i;
+								speak(speak_tree_item(focused_item));
+								break;
+							}
+						}
+					}
+				}
+			}
+			return true;
+		}
+		if (key_repeating(KEY_RIGHT)) {
+			nv_form_tree_item@ item = focused_item;
+			if (@item != null) {
+				if (item.children.length() > 0) {
+					if (!item.expanded) {
+						item.expanded = true;
+						update_visible_items();
+						speak("expanded");
+					} else {
+						// Move to first child
+						if (set_pos(list_position + 1)) {
+							speak(speak_tree_item(focused_item));
+						}
+					}
+				}
+			}
+			return true;
+		}
+		if (key_repeating(KEY_HOME)) {
+			if (set_pos(0)) {
+				speak(speak_tree_item(focused_item));
+			}
+			return true;
+		}
+		if (key_repeating(KEY_END)) {
+			if (set_pos(visible_items.length() - 1)) {
+				speak(speak_tree_item(focused_item));
+			}
+			return true;
+		}
+		if (key_pressed(KEY_RETURN) || key_pressed(KEY_NUMPAD_ENTER)) {
+			fire();
+			return true;
+		}
+		return false;
+	}
+
+	nv_form_tree_item@ add_item(const string &in text, const string &in id = "", nv_form_tree_item@ parent_item = null) {
+		nv_form_tree_item@ item = nv_form_tree_item(text, id, @parent_item);
+		if (@parent_item == null) {
+			root_items.insert_last(item);
+		} else {
+			parent_item.children.insert_last(item);
+		}
+		update_visible_items();
+		return item;
+	}
+
+	string get_fixed_type_last() property {
+		nv_form_tree_item@ item = focused_item;
+		if (@item == null) return "";
+		return speak_tree_item(item);
+	}
+}
+
+class nv_form_tree_item {
+	string text;
+	string id;
+	bool expanded = false;
+	int level = 0;
+	nv_form_tree_item@ parent_item;
+	nv_form_tree_item@[] children;
+
+	nv_form_tree_item(const string &in text, const string &in id, nv_form_tree_item@ parent_item = null) {
+		this.text = text;
+		this.id = id;
+		@this.parent_item = @parent_item;
+	}
+}

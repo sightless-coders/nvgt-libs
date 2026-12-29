@@ -1,0 +1,52 @@
+class nv_form_event_dispatcher {
+	nv_form_event_handler@[] handlers;
+	nv_form_event_handler@ v {
+		get const {
+			return handlers.length() > 0 ? handlers[0] : null;
+		}
+		set {
+			handlers.resize(0);
+			if (@value != null) handlers.insert_last(value);
+		}
+	}
+	void add(nv_form_event_handler@ cb) {
+		if (@cb == null || handlers.find_by_ref(cb) > -1) return;
+		handlers.insert_last(cb);
+	}
+	bool remove(nv_form_event_handler@ cb) {
+		if (@cb == null) return false;
+		int x = handlers.find_by_ref(cb);
+		if (x < 0) return false;
+		handlers.remove_at(x);
+		return true;
+	}
+	void clear() {
+		handlers.resize(0);
+	}
+	uint get_count() const property {
+		return handlers.length();
+	}
+	void fire(nv_form_event@ event) {
+		for (uint i = 0; i < handlers.length(); i++) {
+			if (@handlers[i] == null) continue;
+			handlers[i](event);
+		}
+	}
+}
+class nv_form_event {
+	nv_form_event_type type;
+	nv_form_control@ ctrl;
+	nv_form_event(nv_form_control@ ctrl, nv_form_event_type type) {
+		@this.ctrl = @ctrl;
+		this.type = type;
+	}
+}
+enum nv_form_event_type {
+	nv_form_event_none = 0,
+	nv_form_event_focus_gained,
+	nv_form_event_focus_lost,
+	nv_form_event_checkbox_toggled,
+	nv_form_event_slider_changed,
+	nv_form_event_switch_changed,
+	nv_form_event_input
+}

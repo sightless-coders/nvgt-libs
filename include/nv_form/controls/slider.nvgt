@@ -1,0 +1,62 @@
+class nv_form_slider: nv_form_control {
+	double min_value, max_value, step, page, value;
+	nv_form_slider(nv_form@parent, const string &in caption, const string &in id = "", double min_value = 0, double max_value = 100, double step = 1, double initial_value = 0, double page = 0) {
+		super(caption, id, nv_form_ct_slider, @parent);
+		this.min_value = min_value;
+		this.max_value = max_value;
+		this.step = step;
+		this.page = page;
+		value = initial_value;
+		if (this.page <= 0) this.page = this.step * 10;
+		clamp_value();
+	}
+	void clamp_value() {
+		value = clamp(value, min_value, max_value);
+	}
+	bool set_value(double v) {
+		double old_value = value;
+		value = v;
+		clamp_value();
+		if (value != old_value) {
+			event.fire(nv_form_event(this, nv_form_event_slider_changed));
+			return true;
+		}
+		return false;
+	}
+	bool handle_input() {
+		if (key_repeating(KEY_DOWN)) {
+			set_value(value - step);
+			speak(value);
+			return true;
+		}
+		if (key_repeating(KEY_UP)) {
+			set_value(value + step);
+			speak(value);
+			return true;
+		}
+		if (key_repeating(KEY_PAGEUP)) {
+			set_value(value + page);
+			speak(value);
+			return true;
+		}
+		if (key_repeating(KEY_PAGEDOWN)) {
+			set_value(value - page);
+			speak(value);
+			return true;
+		}
+		if (key_repeating(KEY_HOME)) {
+			set_value(min_value);
+			speak(value);
+			return true;
+		}
+		if (key_repeating(KEY_END)) {
+			set_value(max_value);
+			speak(value);
+			return true;
+		}
+		return false;
+	}
+	string get_control_info() {
+		return value;
+	}
+}
