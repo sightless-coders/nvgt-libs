@@ -1,0 +1,97 @@
+// collider_selftest.nvgt - headless checks for the collider library.
+// Run with: nvgt -I include tests/collider_selftest.nvgt
+// There is no global sound pool anywhere in this file: the library is expected to work
+// without one, and to play only what the caller hands it.
+#include "../include/collider.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok) {
+	if (ok) print("PASS " + name);
+	else { print("FAIL " + name); failures++; }
+}
+
+// A pool that records what it was asked to play instead of playing it, so the checks do
+// not need an audio device.
+class recording_pool : sound_pool {
+	recording_pool() { super(100); }
+	int calls = 0;
+	string last_file;
+	int play_stationary(string filename, bool looping, bool persistent = false) {
+		calls++;
+		last_file = filename;
+		return 0;
+	}
+}
+
+void main() {
+	// an empty world
+	check("a new world has no colliders", colliders.length() == 0);
+	check("nothing is at an empty tile", collider_index_at(3, 3) == -1);
+	check("bumping nothing reports no bump", !bump_collider(3, 3));
+	check("bumping nothing leaves the last bump alone", last_collider_index == -1);
+
+	// one collider
+	spawn_collider(2, 4, 2, 4, "a wall");
+	check("the collider was added", colliders.length() == 1);
+	check("the collider handle is valid", @colliders[0] != null);
+	check("the collider reads back its text", colliders[0].interact_text == "a wall");
+	check("a tile inside the collider finds it", collider_index_at(3, 3) == 0);
+	check("a corner tile finds it", collider_index_at(2, 4) == 0);
+	check("a tile outside finds nothing", collider_index_at(1, 1) == -1);
+
+	// bumping with no pool at all: no crash, and the bump is still reported
+	check("a silent bump reports the bump", bump_collider(3, 3));
+	check("a silent bump records which collider", last_collider_index == 0);
+	check("a silent bump off the collider reports nothing", !bump_collider(9, 9));
+
+	// bumping with a null pool and a path: still no crash
+	sound_pool@ nothing = null;
+	check("a null pool still reports the bump", bump_collider(3, 3, nothing, "sounds/bump.ogg"));
+	check("a null pool records the collider", last_collider_index == 0);
+
+	// the caller's pool and path
+	recording_pool pool;
+	check("an empty path still reports the bump", bump_collider(3, 3, pool, ""));
+	check("an empty path plays nothing", pool.calls == 0);
+	check("a path plays through the caller's pool", bump_collider(3, 3, pool, "sounds/hit.wav"));
+	check("the caller's pool was used once", pool.calls == 1);
+	check("the caller's path was used", pool.last_file == "sounds/hit.wav");
+	check("a bump off the collider plays nothing", !bump_collider(0, 0, pool, "sounds/hit.wav"));
+	check("the pool is untouched by a miss", pool.calls == 1);
+
+	// one step away, for interaction
+	check("a tile right of the collider can interact", can_interact(0, 5, 3));
+	check("a tile above the collider can interact", can_interact(0, 3, 5));
+	check("a tile inside the collider cannot interact", !can_interact(0, 3, 3));
+	check("a tile two steps away cannot interact", !can_interact(0, 6, 3));
+	check("a diagonal tile cannot interact", !can_interact(0, 5, 5));
+	check("a missing collider cannot interact", !can_interact(-1, 5, 3));
+	check("a collider past the end cannot interact", !can_interact(99, 5, 3));
+
+	// more than one
+	int second = add_collider(collider(7, 7, 7, 7, "a post"));
+	check("add_collider returns the new index", second == 1);
+	check("the second collider is found", collider_index_at(7, 7) == 1);
+	check("the first collider is still found", collider_index_at(3, 3) == 0);
+	check("a one-tile collider is one step away", can_interact(1, 8, 7));
+
+	// an empty slot in the list is reported, not followed
+	colliders.insert_last(null);
+	check("an empty slot cannot interact", !can_interact(2, 8, 7));
+	colliders.remove_at(2);
+
+	// helpers
+	check("clamp below the range", clamp_i(-5, 0, 3) == 0);
+	check("clamp inside the range", clamp_i(2, 0, 3) == 2);
+	check("clamp above the range", clamp_i(9, 0, 3) == 3);
+
+	// clearing
+	clear_colliders();
+	check("clearing empties the world", colliders.length() == 0);
+	check("clearing resets the last bump", last_collider_index == -1);
+	check("a cleared world bumps nothing", !bump_collider(3, 3));
+
+	print(failures == 0 ? "ALL CHECKS PASSED" : (failures + " CHECK(S) FAILED"));
+	exit(failures);
+}

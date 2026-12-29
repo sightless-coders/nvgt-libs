@@ -34,7 +34,7 @@ LICENSE) with the credits above kept intact.
 ## What is in the box
 
 ```
-include/            one .nvgt per CAEpy .py module, plus cards.nvgt
+include/            one .nvgt per CAEpy .py module, plus cards.nvgt and collider.nvgt
 examples/sound_maze/ a small playable game built on the framework
 tests/              headless checks, one selftest per library
 ```
@@ -121,6 +121,41 @@ void main() {
 
 `tests/cards_selftest.nvgt` checks the deck, the card values and the ace rule, and runs in
 CI with the other selftests.
+
+## collider
+
+Grid colliders for a tile-based game: rectangles on the map that a player can bump into.
+
+- `collider`: a rectangle (`minx`, `maxx`, `miny`, `maxy`) with an `interact_text` and a
+  `contains(x, y)` test.
+- `colliders`: the list of them, with `add_collider` (returns the new index),
+  `spawn_collider` (makes one and adds it), `clear_colliders`, and `collider_index_at(x, y)`
+  for the collider covering a tile, or -1.
+- `bump_collider(x, y, pool, sound)`: reports a bump on the collider at a tile. It sets
+  `last_collider_index` and returns true when there is one, false when there is not. The
+  sound is the caller's: pass your own `sound_pool` and your own path and it plays one shot
+  through that pool. Pass nothing, a null pool, or an empty path and the bump is still
+  reported, silently.
+- `can_interact(idx, x, y)`: true when the position is exactly one step (four-way) from that
+  collider, for a bump or a press-to-interact.
+- `clamp_i(value, min, max)`: a small helper the interaction check uses.
+
+The library has no global sound pool and no sound files of its own. It needs only the
+`sound_pool.nvgt` that ships with NVGT.
+
+```
+#include "collider.nvgt"
+
+void main() {
+	sound_pool p;
+	spawn_collider(2, 4, 2, 4, "a wall");
+	if (bump_collider(3, 3, p, "sounds/bump.ogg"))
+		print("you bump into " + colliders[last_collider_index].interact_text);
+}
+```
+
+`tests/collider_selftest.nvgt` checks it with a pool that records instead of playing, so it
+runs headless in CI with the other selftests.
 
 ## Building
 

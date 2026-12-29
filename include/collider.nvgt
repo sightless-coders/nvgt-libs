@@ -1,0 +1,100 @@
+/*
+collider.nvgt
+
+Grid colliders: rectangles on a tile grid that a player can bump into, the index of the
+last one bumped, and a check for whether a collider is exactly one step away from a
+position. Bumping reports which collider was hit; the sound is the caller's business, so
+the library holds no sound pool of its own. Pass a pool and a path to bump_collider for a
+bump sound, or pass nothing for a silent bump that still reports.
+
+Requires the sound_pool.nvgt that ships with NVGT.
+*/
+#include "sound_pool.nvgt"
+
+int last_collider_index = -1;
+
+class collider
+{
+    int minx;
+    int maxx;
+    int miny;
+    int maxy;
+    string interact_text;
+
+    collider(int min_x, int max_x, int min_y, int max_y, string text = "")
+    {
+        minx = min_x;
+        maxx = max_x;
+        miny = min_y;
+        maxy = max_y;
+        interact_text = text;
+    }
+
+    bool contains(int x, int y)
+    {
+        return x >= minx && x <= maxx && y >= miny && y <= maxy;
+    }
+}
+
+collider@[] colliders(0);
+
+int add_collider(collider@ c)
+{
+    colliders.insert_last(c);
+    return int(colliders.length()) - 1;
+}
+
+void clear_colliders()
+{
+    colliders.resize(0);
+    last_collider_index = -1;
+}
+
+void spawn_collider(int minx, int maxx, int miny, int maxy, string interact_text)
+{
+    collider c(minx, maxx, miny, maxy, interact_text);
+    add_collider(c);
+}
+
+int collider_index_at(int x, int y)
+{
+    for (uint i = 0; i < colliders.length(); i++)
+    {
+        if (colliders[i].contains(x, y))
+            return int(i);
+    }
+    return -1;
+}
+
+bool bump_collider(int x, int y, sound_pool@ pool = null, string bump_sound = "")
+{
+    int idx = collider_index_at(x, y);
+    if (idx < 0)
+        return false;
+    last_collider_index = idx;
+    if (@pool != null && bump_sound != "")
+        pool.play_stationary(bump_sound, false);
+    return true;
+}
+
+int clamp_i(int value, int min_value, int max_value)
+{
+    if (value < min_value)
+        return min_value;
+    if (value > max_value)
+        return max_value;
+    return value;
+}
+
+bool can_interact(int idx, int x, int y)
+{
+    if (idx < 0 || idx >= int(colliders.length()))
+        return false;
+    collider@ c = @colliders[idx];
+    if (@c == null)
+        return false;
+    int nearest_x = clamp_i(x, c.minx, c.maxx);
+    int nearest_y = clamp_i(y, c.miny, c.maxy);
+    int dist = abs(x - nearest_x) + abs(y - nearest_y);
+    return dist == 1;
+}

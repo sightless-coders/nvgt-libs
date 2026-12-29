@@ -74,6 +74,14 @@ jobs:
           "$NVGT" -I include tests/cards_selftest.nvgt 2>&1 | tee /tmp/cards.log
           { echo '## Cards selftest'; echo; echo '```'; tail -2 /tmp/cards.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run the collider selftest
+        env:
+          NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
+        run: |
+          set -o pipefail
+          "$NVGT" -I include tests/collider_selftest.nvgt 2>&1 | tee /tmp/collider.log
+          { echo '## Collider selftest'; echo; echo '```'; tail -2 /tmp/collider.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Build the example for Windows
         env:
           NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
