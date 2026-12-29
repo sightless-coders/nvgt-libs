@@ -138,6 +138,14 @@ jobs:
           "$NVGT" -I include tests/hip_selftest.nvgt 2>&1 | tee /tmp/hip.log
           { echo '## Hip selftest'; echo; echo '```'; tail -2 /tmp/hip.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run the joystick helpers selftest
+        env:
+          NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
+        run: |
+          set -o pipefail
+          "$NVGT" -I include tests/joystick_helpers_selftest.nvgt 2>&1 | tee /tmp/joystick.log
+          { echo '## Joystick helpers selftest'; echo; echo '```'; tail -2 /tmp/joystick.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Run the door selftest
         env:
           NVGT: ${{ steps.nvgt.outputs.path }}/nvgt

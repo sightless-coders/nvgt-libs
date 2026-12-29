@@ -1,0 +1,485 @@
+/*
+joystick_helpers.nvgt - rumble presets, a button-combo recorder, an ini-backed action map, and
+direction helpers for both sticks and the triggers.
+
+Ported to NVGT from a BGT-dialect original. The original file names no author anywhere, so there is
+nobody to credit here; the names, the shapes and the design are the original's.
+
+The axis question, answered from the engine source rather than guessed. This build of NVGT reports
+the sticks in BGT's range: src/input.cpp, joystick::get_x() returns the SDL axis value plus 32768,
+so x, y, z, r_x and r_y all run 0 to 65535 with the centre at 32768, and the triggers
+(joystick::get_slider_1 and get_slider_2) are the SDL trigger value doubled, 0 to 65535 at rest 0.
+That is why normalize_axis_unsigned subtracts 32768: it is right for this build, and the direction
+helpers are not inverted. Two consequences are handled below: a stick that is not active reports 0,
+which normalises to -1 rather than 0, so every helper refuses a null or inactive stick; and a
+trigger at rest is 0, which the stick formula turns into -1, so triggers get their own
+normalisation from 0 to 1 where a threshold means travel.
+*/
+
+// The engine's button indices, checked against this build's own joystick_control_type enum:
+// A 0, B 1, X 2, Y 3, Back 4, Guide 5, Start 6, left stick 7, right stick 8, left shoulder 9,
+// right shoulder 10, dpad up 11, down 12, left 13, right 14, misc 15, paddle 1 to 4 at 16 to 19,
+// touchpad 20. The two triggers are axes in this engine, not buttons, so they are given the two
+// indices after the last real button and added to the button lists by hand.
+const int JOYSTICK_CONTROL_LEFT_TRIGGER = 21;
+const int JOYSTICK_CONTROL_RIGHT_TRIGGER = 22;
+
+/*
+rumble_preset
+One named vibration pattern: low and high motor strengths, a duration in milliseconds, and optional
+trigger vibration for a controller that can do it.
+*/
+class rumble_preset {
+	string name;
+	uint16 low;
+	uint16 high;
+	int duration;
+	bool use_triggers;
+	uint16 leftTrigger;
+	uint16 rightTrigger;
+	rumble_preset(string n, uint16 l, uint16 h, int dur, bool trigger = false, uint16 lt = 0, uint16 rt = 0) {
+		this.name = n;
+		this.low = l;
+		this.high = h;
+		this.duration = dur;
+		this.use_triggers = trigger;
+		this.leftTrigger = lt;
+		this.rightTrigger = rt;
+	}
+	bool rumble(joystick@ j) {
+		if(@j == null || !j.active || !j.can_vibrate)
+			return false;
+		if(use_triggers && j.can_vibrate_triggers)
+			return j.vibrate_triggers(leftTrigger, rightTrigger, duration);
+		else
+			return j.vibrate(low, high, duration);
+	}
+}
+
+/*
+rumble_manager
+A named collection of presets.
+*/
+class rumble_manager {
+	private dictionary presets;
+	bool add(rumble_preset@ preset) {
+		if(@preset == null) return false;
+		if(presets.exists(preset.name)) return false;
+		presets.set(preset.name, @preset);
+		return true;
+	}
+	bool remove(const string &in name) {
+		if(!presets.exists(name)) return false;
+		return presets.delete(name);
+	}
+	rumble_preset@ get(const string &in name) {
+		if(!presets.exists(name)) return null;
+		rumble_preset@ r;
+		presets.get(name, @r);
+		return r;
+	}
+	bool play(const string &in name, joystick@ j) {
+		rumble_preset@ r = this.get(name);
+		if(@r == null) return false;
+		return r.rumble(@j);
+	}
+}
+
+/*
+js_recorder
+Captures the buttons held for a combo. Call update() every frame while it is recording; it takes
+the first set of buttons it sees held, keeps collecting until everything is released, and then
+stops by itself.
+
+Two changes from the original:
+- it polled the keyboard for Escape to cancel, which took Escape away from the game it was running
+  in. It now polls no key at all unless you ask: set cancel_key to a key code, or leave it at -1 and
+  call cancel() from your own key handling.
+- its trigger check was an else-if, so with both triggers held only the left one was ever recorded.
+  Both are recorded now.
+*/
+class js_recorder {
+	private joystick@ stick;
+	private bool recording;
+	private bool captured_input;
+	private int[] captured_buttons;
+	// -1 means the recorder does not look at the keyboard at all.
+	int cancel_key = -1;
+	js_recorder(joystick@ s) {
+		@this.stick = @s;
+		this.recording = false;
+		this.captured_input = false;
+	}
+	bool begin() {
+		if(@stick == null || !stick.active) return false;
+		this.recording = true;
+		this.captured_input = false;
+		this.captured_buttons.resize(0);
+		return true;
+	}
+	void stop() {
+		this.recording = false;
+	}
+	void cancel() {
+		this.captured_buttons.resize(0);
+		this.captured_input = false;
+		this.stop();
+	}
+	bool get_is_recording() const property {
+		return this.recording;
+	}
+	bool get_has_captured() const property {
+		return this.captured_input;
+	}
+	const int[]@ get_buttons() property {
+		return @this.captured_buttons;
+	}
+	// call this every frame
+	void update() {
+		if(!recording || @stick == null || !stick.active) return;
+		if(cancel_key >= 0 && key_pressed(cancel_key)) {
+			this.cancel();
+			return;
+		}
+		int[]@ down = stick.buttons_down();
+		if(joy_left_trigger_down(stick)) down.insert_last(JOYSTICK_CONTROL_LEFT_TRIGGER);
+		if(joy_right_trigger_down(stick)) down.insert_last(JOYSTICK_CONTROL_RIGHT_TRIGGER);
+		// nothing pressed yet
+		if(!captured_input) {
+			if(down.length() > 0) {
+				// first press detected
+				captured_input = true;
+				for(uint i = 0; i < down.length(); i++)
+					this.captured_buttons.insert_last(down[i]);
+			}
+		} else {
+			// already captured input, wait until release
+			if(down.length() == 0) {
+				// all released -> finish
+				this.stop();
+			} else {
+				for(uint i = 0; i < down.length(); i++) {
+					if(this.captured_buttons.find(down[i]) == -1) this.captured_buttons.insert_last(down[i]);
+				}
+			}
+		}
+	}
+}
+
+/*
+js_action
+One named action: the buttons that trigger it, and a description for a configuration screen.
+*/
+class js_action {
+	string name;
+	int[] required_buttons;
+	string description;
+	bool pressed = false;
+	js_action(const string &in name, int[]@ required_buttons, const string &in description = "") {
+		this.name = name;
+		this.required_buttons = required_buttons;
+		this.description = description;
+	}
+	string serialize() {
+		string[] parts;
+		parts.insert_last(this.name);
+		if(!this.configured) parts.insert_last("none");
+		else {
+			string[] final;
+			for(uint i = 0; i < this.required_buttons.length(); i += 1) final.insert_last(js_button_to_string(this.required_buttons[i]));
+			parts.insert_last(join(final, "+"));
+		}
+		return join(parts, "=") + "\r\n";
+	}
+	// The original split the whole line on every "=" and then read the second piece, so a name or a
+	// button containing an equals sign silently cut the rest of the line off. This splits at the
+	// first one only.
+	bool deserialize(const string &in data) {
+		int eq = data.find("=");
+		if(eq == -1) return false;
+		this.name = data.substr(0, eq);
+		string buttons_str = data.substr(eq + 1);
+		this.required_buttons.resize(0);
+		if(buttons_str == "none") return true;
+		string[]@ button_names = buttons_str.split("+");
+		for(uint i = 0; i < button_names.length(); i++) {
+			// serialize() ends its line with CRLF, so a caller that hands a whole line back to
+			// deserialize() would otherwise get "B\r\n" as a button name and lose the last one.
+			int btn = string_to_js_button(button_names[i].trim_whitespace());
+			if(btn != -1) this.required_buttons.insert_last(btn);
+		}
+		return true;
+	}
+	bool get_configured() property {
+		return this.required_buttons.length() > 0;
+	}
+}
+
+/*
+js_manager
+A set of named actions, each with a button combo, saved to and loaded from an ini-style text file.
+Call update() every frame, then ask action_is_down() or action_is_pressed().
+
+Changes from the original:
+- both triggers are read, not just the left one when both are held.
+- save() checks the file it opened instead of writing through a null handle on an unwritable path.
+- remove_action() held the result of find() in an unsigned value, so its "did we find it" test was
+  always true; it is a signed value now.
+- load() split on CRLF only, so a file written with plain newlines read as one line.
+- the two add_action overloads made a two-argument call ambiguous; see add_action below.
+- _buttons_pressed was assigned and never read; it is gone.
+*/
+class js_manager {
+	private dictionary action_map;
+	private joystick@ j_handle;
+	private int[] _buttons_down;
+	string config_filename = "joystick.ini";
+	private string[] _action_names; //keeps action names in the order they were added, which a dictionary will not do.
+	js_manager(joystick@ j, const string &in config_name = "joystick.ini") {
+		@this.j_handle = @j;
+		this.config_filename = config_name;
+	}
+	bool init(uint index = -1) {
+		if(@j_handle == null) return false;
+		if(this.j_handle.active) return true;
+		if(this.j_handle.joysticks <= 0) return false;
+		return this.j_handle.set(index == -1 ? 0 : index);
+	}
+	bool get_available() property {
+		if(@this.j_handle == null) return false;
+		return this.j_handle.active;
+	}
+	void update() {
+		if(!this.available) return;
+		this._buttons_down = this.j_handle.buttons_down();
+		if(joy_left_trigger_down(this.j_handle)) this._buttons_down.insert_last(JOYSTICK_CONTROL_LEFT_TRIGGER);
+		if(joy_right_trigger_down(this.j_handle)) this._buttons_down.insert_last(JOYSTICK_CONTROL_RIGHT_TRIGGER);
+	}
+	bool save() {
+		string[]@ lst = this.list_actions();
+		if(lst.length() <= 0) return false;
+		file@ f = file(this.config_filename, "wb");
+		if(@f == null || !f.active) return false;
+		f.write("//this is the joystick configuration file for customizing the way your joystick performs game tasks.\r\n//Please do not add any extra commands in this file, only modify the commands provided.\r\n");
+		for(uint i = 0; i < lst.length(); i += 1) {
+			js_action@ temp_action;
+			this.action_map.get(lst[i], @temp_action);
+			if(@temp_action != null) f.write(temp_action.serialize());
+		}
+		f.close();
+		return true;
+	}
+	bool load() {
+		if(!file_exists(this.config_filename)) return false;
+		file@ f = file(this.config_filename, "rb");
+		if(@f == null || !f.active) return false;
+		string[]@ lines = f.read().split("\n");
+		f.close();
+		int loaded = 0;
+		for(uint i = 0; i < lines.length(); i += 1) {
+			string line = lines[i].trim_whitespace();
+			if(line.length() == 0 || line.starts_with("//")) continue;
+			if(line.find("=") == -1) continue;
+			string name = line.substr(0, line.find("=")).trim_whitespace();
+			js_action@ action = this.get_action(name);
+			if(@action != null && action.deserialize(line)) loaded += 1;
+		}
+		return loaded > 0;
+	}
+	// One action with a description and, optionally, a whole combo.
+	// Action names may not contain "=" or "+", because those are the separators in the saved file;
+	// a name with either in it is refused here rather than written out broken.
+	bool add_action(const string &in name, const string &in description = "", int[]@ default_button_combo = {}) {
+		if(name.find("=") != -1 || name.find("+") != -1) return false;
+		if(this.action_map.exists(name)) return false;
+		js_action@ action = js_action(name, @default_button_combo, description);
+		this.action_map.set(name, @action);
+		this._action_names.insert_last(name);
+		return true;
+	}
+	// One action on a single button. The original had this as a third overload with a defaulted int,
+	// which made a two-argument call match both overloads and fail to compile.
+	bool add_action(const string &in name, int button) {
+		int[] combo = {button};
+		return this.add_action(name, "", @combo);
+	}
+	bool remove_action(const string &in name) {
+		if(!this.action_map.exists(name)) return false;
+		int index = this._action_names.find(name);
+		if(index > -1) this._action_names.remove_at(uint(index));
+		return this.action_map.delete(name);
+	}
+	bool set_action_buttons(const string &in name, int[] buttons) {
+		js_action@ action = this.get_action(name);
+		if(@action == null) return false;
+		action.required_buttons = buttons;
+		return true;
+	}
+	js_action@ get_action(const string &in name) {
+		if(!this.action_map.exists(name)) return null;
+		js_action@ ret;
+		this.action_map.get(name, @ret);
+		return ret;
+	}
+	string[]@ list_actions() {
+		return this._action_names;
+	}
+	bool action_is_pressed(const string &in name) {
+		return this.check(name, 1);
+	}
+	bool action_is_down(const string &in name) {
+		return this.check(name);
+	}
+	bool check(const string &in name, int type = 0) {
+		if(!this.available) return false;
+		js_action@ action = this.get_action(name);
+		if(@action == null) return false;
+		if(!action.configured) return false;
+		int[]@ checking = this._buttons_down;
+		for(uint i = 0; i < action.required_buttons.length(); i++) {
+			if(checking.find(action.required_buttons[i]) == -1) {
+				// one required button is not held
+				if(type != 0) action.pressed = false;
+				return false;
+			}
+		}
+		if(type == 0) return true;
+		if(action.pressed) return false;
+		action.pressed = true;
+		return true;
+	}
+}
+
+/*
+normalize_axis_unsigned
+A stick axis from 0 to 65535 to -1 to 1, with 32768 in the middle. See the note at the top of the
+file: that is what this engine reports.
+*/
+float normalize_axis_unsigned(int raw) {
+	return (raw - 32768) / 32768.0f;
+}
+
+/*
+normalize_trigger
+A trigger from 0 to 65535 to 0 to 1, so a deadzone on a trigger means how far it has been pulled
+rather than a position in the middle of its travel.
+*/
+float normalize_trigger(int raw) {
+	return raw / 65535.0f;
+}
+
+/*
+apply_deadzone
+Zero inside the deadzone, and rescale what is left so the usable travel is the whole range: at
+0.2 the axis jumps from 0 to -1 at the edge of the deadzone instead of from 0 to -0.2.
+*/
+float apply_deadzone(float v, float deadzone = 0.2f) {
+	if(deadzone < 0) deadzone = 0;
+	if(deadzone > 1) deadzone = 1;
+	if(abs(v) <= deadzone) return 0.0f;
+	float sign = v < 0 ? -1.0f : 1.0f;
+	float scaled = (abs(v) - deadzone) / (1.0f - deadzone);
+	if(scaled > 1.0f) scaled = 1.0f;
+	return sign * scaled;
+}
+
+/*
+The direction helpers. Each one refuses a null or inactive stick, because an inactive stick reports
+0 on every axis, which would otherwise read as hard left or hard up.
+*/
+bool joy_left(joystick@ j, float deadzone = 0.2f) {
+	if(@j == null || !j.active) return false;
+	return apply_deadzone(normalize_axis_unsigned(j.x), deadzone) < 0;
+}
+
+bool joy_right(joystick@ j, float deadzone = 0.2f) {
+	if(@j == null || !j.active) return false;
+	return apply_deadzone(normalize_axis_unsigned(j.x), deadzone) > 0;
+}
+
+bool joy_up(joystick@ j, float deadzone = 0.2f) {
+	if(@j == null || !j.active) return false;
+	return apply_deadzone(normalize_axis_unsigned(j.y), deadzone) < 0;
+}
+
+bool joy_down(joystick@ j, float deadzone = 0.2f) {
+	if(@j == null || !j.active) return false;
+	return apply_deadzone(normalize_axis_unsigned(j.y), deadzone) > 0;
+}
+
+// z is the right stick's up and down in this engine: joystick::get_z() returns the right stick's Y
+// axis for BGT compatibility, so joy_z_positive and joy_right_up read the same axis.
+bool joy_z_positive(joystick@ j, float deadzone = 0.2f) {
+	if(@j == null || !j.active) return false;
+	return apply_deadzone(normalize_axis_unsigned(j.z), deadzone) > 0;
+}
+
+bool joy_z_negative(joystick@ j, float deadzone = 0.2f) {
+	if(@j == null || !j.active) return false;
+	return apply_deadzone(normalize_axis_unsigned(j.z), deadzone) < 0;
+}
+
+bool joy_right_left(joystick@ j, float deadzone = 0.2f) {
+	if(@j == null || !j.active) return false;
+	return apply_deadzone(normalize_axis_unsigned(j.r_x), deadzone) < 0;
+}
+
+bool joy_right_right(joystick@ j, float deadzone = 0.2f) {
+	if(@j == null || !j.active) return false;
+	return apply_deadzone(normalize_axis_unsigned(j.r_x), deadzone) > 0;
+}
+
+bool joy_right_up(joystick@ j, float deadzone = 0.2f) {
+	if(@j == null || !j.active) return false;
+	return apply_deadzone(normalize_axis_unsigned(j.r_y), deadzone) < 0;
+}
+
+bool joy_right_down(joystick@ j, float deadzone = 0.2f) {
+	if(@j == null || !j.active) return false;
+	return apply_deadzone(normalize_axis_unsigned(j.r_y), deadzone) > 0;
+}
+
+// The triggers read 0 to 1 now, so a threshold of 0.2 is a fifth of the pull.
+bool joy_left_trigger_down(joystick@ j, float threshold = 0.2f) {
+	if(@j == null || !j.active) return false;
+	return normalize_trigger(j.slider_1) > threshold;
+}
+
+bool joy_right_trigger_down(joystick@ j, float threshold = 0.2f) {
+	if(@j == null || !j.active) return false;
+	return normalize_trigger(j.slider_2) > threshold;
+}
+
+// The button names, in the engine's own order. Checked against this build's joystick_control_type
+// enum; the two triggers are axes here, not buttons, and sit after the last real button.
+string[]@ BUTTON_NAMES = {
+	"A", "B", "X", "Y", "Back", "Guide", "Start", "Left Stick", "Right Stick", "Left Shoulder", "Right Shoulder", "DPad Up", "DPad Down", "DPad Left", "DPad Right", "Misc", "Paddle 1", "Paddle 2", "Paddle 3", "Paddle 4", "Touchpad", "Trigger Left", "Trigger Right"
+};
+
+string js_button_to_string(int button) {
+	if(button < 0 || button >= int(BUTTON_NAMES.length()))
+		return "Invalid";
+	return BUTTON_NAMES[button];
+}
+
+int string_to_js_button(const string &in name) {
+	for(uint i = 0; i < BUTTON_NAMES.length(); i++) {
+		if(BUTTON_NAMES[i] == name)
+			return int(i);
+	}
+	return -1;
+}
+
+/*
+default_config_path
+The original defaulted the config to "joystick.ini", which lands in whatever directory the game
+happened to be started from. This builds a per-user path instead, so pass it to the js_manager
+constructor: js_manager manager(stick, default_config_path("your company", "your game"));
+*/
+string default_config_path(const string &in company, const string &in product) {
+	string dir = get_preferences_path(company, product);
+	if(dir.length() == 0) return "";
+	// get_preferences_path ends with a separator already, so do not add a second one.
+	if(dir.substr(dir.length() - 1) == "/" || dir.substr(dir.length() - 1) == "\\") return dir + "joystick.ini";
+	return dir + "/joystick.ini";
+}

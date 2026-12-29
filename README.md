@@ -37,6 +37,7 @@ LICENSE) with the credits above kept intact.
 include/            one .nvgt per CAEpy .py module, plus achievement, audioutils, cards,
                     collider,
                     dice, dlg_seens, door, downloader, events_and_parcers, grid_cursor, hip,
+                    joystick_helpers,
                     game_object, hazard, map, music_system, scoreboard, wall_tones,
                     weapons, weapons_simple and game_skeleton
 examples/sound_maze/ a small playable game built on the framework
@@ -494,6 +495,88 @@ an empty array and a whole-number round, the directory of the running script, a 
 trip through a file including a key with an empty value, comment and blank lines, plain newlines,
 the last line not being dropped, a missing file, and inserting arrays at the end, in the middle, into
 an empty array and past the end. It needs no window, no key press and no audio device.
+
+## joystick_helpers
+
+Gamepad support for a blind player: named rumble patterns, a recorder that captures a button combo,
+an ini-backed action map so a player can rebind, and direction helpers for both sticks and the
+triggers.
+
+- `rumble_preset(name, low, high, duration, use_triggers, left, right)` and `rumble_manager`:
+  add, get, remove and play by name. A preset only fires on a controller that reports it can
+  vibrate, and only uses trigger vibration on one that reports it can do that.
+- `js_recorder`: call `begin()`, then `update()` every frame. It takes the first set of buttons it
+  sees held and keeps collecting until everything is released. `buttons`, `is_recording` and
+  `has_captured` report what it found.
+- `js_action` and `js_manager`: named actions with a button combo, saved as `name=Button+Button`
+  lines in a text file. `update()` once a frame, then `action_is_down(name)` or
+  `action_is_pressed(name)`.
+- `joy_left`, `joy_right`, `joy_up`, `joy_down`, `joy_z_positive`, `joy_z_negative`,
+  `joy_right_left`, `joy_right_right`, `joy_right_up`, `joy_right_down`,
+  `joy_left_trigger_down`, `joy_right_trigger_down`: true while a direction is held, with a
+  deadzone.
+- `normalize_axis_unsigned`, `normalize_trigger`, `apply_deadzone`: the pieces, if you want them on
+  their own.
+- `js_button_to_string` and `string_to_js_button`, over `BUTTON_NAMES`.
+
+**The axis range, checked in the engine source rather than assumed.** `joystick.x`, `y`, `z`, `r_x`
+and `r_y` are the SDL axis value plus 32768, so they run 0 to 65535 with the centre at 32768
+(`src/input.cpp`, `joystick::get_x()` and the ones beside it), and `slider_1` and `slider_2` are the
+SDL trigger value doubled, so a trigger rests at 0. That is why the stick normalisation subtracts
+32768: it is right for this build, and the direction helpers are not inverted. Two things follow
+from it, and both are handled here: a stick that is not there reports 0 on every axis, which would
+normalise to -1 and read as hard left, so every helper refuses a null or inactive stick; and a
+trigger at rest would normalise to -1 under the stick formula, so triggers get their own 0 to 1
+normalisation where a threshold means how far it is pulled.
+
+`z` is the right stick's vertical axis in this engine, for BGT compatibility, so `joy_z_positive`
+and `joy_right_up` read the same axis. Use one or the other.
+
+The button indices in `BUTTON_NAMES` were checked against this build's own `joystick_control_type`
+enum: A 0, B 1, X 2, Y 3, Back 4, Guide 5, Start 6, left stick 7, right stick 8, left shoulder 9,
+right shoulder 10, dpad up 11, down 12, left 13, right 14, misc 15, paddles 16 to 19, touchpad 20.
+The triggers are axes here, not buttons, so they get the two indices after the last real button,
+21 and 22, which is what the recorder and the action map use for them.
+
+Bugs fixed, each marked in the source:
+
+- Both `js_recorder::update` and `js_manager::update` checked the triggers with an else-if, so with
+  both triggers held only the left one was ever recorded or seen. Both are read now.
+- `js_recorder` polled the keyboard for Escape, which took Escape away from the game it was running
+  in. It polls no key by default: set `cancel_key` to a key code to enable that, or call `cancel()`.
+- `save()` wrote through the file handle without checking it, so an unwritable path crashed instead
+  of returning false. It returns false now.
+- `remove_action` held `find()`'s result, which is -1 on a miss, in an unsigned value, so its guard
+  was always true. Signed now.
+- `load()` split on CRLF only, so a config written with plain newlines read as one line.
+- `deserialize` split the whole line on every `=` and read only the second piece. It splits at the
+  first one, and trims each button name, so a whole saved line with its CRLF reads back without
+  losing the last button.
+- `add_action` had two overloads, `(name, description, int = 0)` and `(name, description, int[]@ =
+  {})`, which made a two-argument call match both and fail to compile. There are now two that
+  cannot be confused: `add_action(name, description = "", buttons = {})` and
+  `add_action(name, button)`.
+- `_buttons_pressed` was assigned every frame and never read. Gone.
+- `apply_deadzone` zeroed everything inside the deadzone and then returned the raw value outside
+  it, so an axis jumped from 0 straight to 0.2 and lost a fifth of its travel. It rescales now, so
+  the usable range is the whole range.
+- `config_filename` defaulted to a path relative to the working directory. `default_config_path(company,
+  product)` gives a per-user path instead; pass it to the constructor.
+- Action names may not contain `=` or `+`, because those are the separators in the saved file.
+  `add_action` refuses such a name instead of writing it out broken.
+
+**No author is named anywhere in the original file**, so there is nobody to credit here; the names,
+shapes and design are the original's.
+
+`tests/joystick_helpers_selftest.nvgt` covers 85 checks and needs no controller: the axis and
+trigger ranges, the deadzone rescale at its edges, the button name table and its round trips, an
+action saving and reading back including a whole CRLF line, the manager refusing duplicates and
+names with separators, a save and load round trip through a file, a file with plain newlines, an
+unwritable path returning false, a missing file, removing an action twice, the recorder refusing to
+start without a controller, rumble presets including a null preset and a null controller, and the
+per-user config path. The machine it was checked on has no gamepad, which is also the case the
+helpers have to survive: an inactive stick reports 0 on every axis, and the test checks that every
+direction helper refuses it rather than reporting hard left.
 
 ## dice
 

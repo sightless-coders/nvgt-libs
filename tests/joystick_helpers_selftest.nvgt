@@ -1,0 +1,181 @@
+/*
+joystick_helpers.nvgt selftest. Compile and run:
+  nvgt -I include tests/joystick_helpers_selftest.nvgt
+No controller is needed. Everything here that would need one is checked through a stick that is not
+there, which is the case the helpers have to survive on a machine with no joystick plugged in.
+*/
+#include "joystick_helpers.nvgt"
+
+int passed = 0;
+int failed = 0;
+
+void check(const string &in what, bool ok) {
+	if(ok) {
+		passed++;
+		print("PASS " + what);
+	} else {
+		failed++;
+		print("FAIL " + what);
+	}
+}
+
+void check_close(const string &in what, float got, float want) {
+	check(what, abs(got - want) < 0.0005f);
+}
+
+void main() {
+	// the axis range this engine reports: 0 to 65535, centre 32768
+	check_close("the centre of a stick is zero", normalize_axis_unsigned(32768), 0);
+	check_close("a stick held hard left is minus one", normalize_axis_unsigned(0), -1);
+	check_close("a stick held hard right is nearly one", normalize_axis_unsigned(65535), 0.99997f);
+	check_close("a stick a quarter to the right", normalize_axis_unsigned(49152), 0.5f);
+	check_close("a stick a quarter to the left", normalize_axis_unsigned(16384), -0.5f);
+
+	// triggers, which rest at zero and are not centred
+	check_close("a trigger at rest is zero", normalize_trigger(0), 0);
+	check_close("a trigger half pulled", normalize_trigger(32768), 0.50001f);
+	check_close("a trigger all the way in", normalize_trigger(65535), 1);
+
+	// deadzone
+	check_close("inside the deadzone is zero", apply_deadzone(0.1f), 0);
+	check_close("exactly on the deadzone is zero", apply_deadzone(0.2f), 0);
+	check_close("just outside the deadzone is nearly zero, not 0.2", apply_deadzone(0.21f), 0.0125f);
+	check_close("the old bug: 0.6 now reads half, not 0.6", apply_deadzone(0.6f), 0.5f);
+	check_close("and the same on the left", apply_deadzone(-0.6f), -0.5f);
+	check_close("full right stays one", apply_deadzone(1.0f), 1);
+	check_close("full left stays minus one", apply_deadzone(-1.0f), -1);
+	check_close("past full clamps to one", apply_deadzone(1.5f), 1);
+	check_close("no deadzone passes the value through", apply_deadzone(0.6f, 0), 0.6f);
+
+	// button names against the engine's own button order
+	check("there are twenty one buttons and two triggers", BUTTON_NAMES.length() == 23);
+	check("button 0 is A", js_button_to_string(0) == "A");
+	check("button 3 is Y", js_button_to_string(3) == "Y");
+	check("button 11 is dpad up", js_button_to_string(11) == "DPad Up");
+	check("button 20 is the touchpad", js_button_to_string(20) == "Touchpad");
+	check("button 21 is the left trigger", js_button_to_string(21) == "Trigger Left");
+	check("button 22 is the right trigger", js_button_to_string(22) == "Trigger Right");
+	check("a button below zero has no name", js_button_to_string(-1) == "Invalid");
+	check("a button past the end has no name", js_button_to_string(23) == "Invalid");
+	check("a name reads back as its number", string_to_js_button("DPad Left") == 13);
+	check("a name that is not a button reads as minus one", string_to_js_button("Nonsense") == -1);
+	check("names round trip", string_to_js_button(js_button_to_string(7)) == 7);
+
+	// an action saves and reads back
+	int[] combo = {0, 1};
+	js_action act("Jump", @combo, "make the duck jump");
+	check("an action with buttons is configured", act.configured);
+	string line = act.serialize();
+	check("it saves as name equals buttons", line.trim_whitespace() == "Jump=A+B");
+	js_action read_back("temp", @combo);
+	check("it reads back", read_back.deserialize(line));
+	check("the name came back", read_back.name == "Jump");
+	check("both buttons came back", read_back.required_buttons.length() == 2 && read_back.required_buttons[0] == 0 && read_back.required_buttons[1] == 1);
+
+	int[] none;
+	js_action unset("Pause", @none);
+	check("an action with no buttons is not configured", !unset.configured);
+	check("and it saves as none", unset.serialize().trim_whitespace() == "Pause=none");
+	js_action unset_back("temp", @combo);
+	check("none reads back as no buttons", unset_back.deserialize("Pause=none") && unset_back.required_buttons.length() == 0);
+
+	// a whole saved line, CRLF and all, reads back without losing its last button
+	js_action whole_line("temp", @combo);
+	check("a serialized line reads back with both buttons", whole_line.deserialize(line) && whole_line.required_buttons.length() == 2);
+	check("a line with no equals sign is refused", !whole_line.deserialize("no separator here"));
+
+	// the manager, with no controller present
+	joystick@ stick = joystick();
+	check("this machine has no controller, as the test expects", stick.joysticks == 0 && !stick.active);
+	check("an inactive stick reports zero, which would read as hard left", stick.x == 0 && normalize_axis_unsigned(stick.x) == -1);
+	check("so every direction helper refuses it", !joy_left(stick) && !joy_right(stick) && !joy_up(stick) && !joy_down(stick));
+	check("and the stick helpers refuse a null stick too", !joy_left(null) && !joy_right_down(null) && !joy_left_trigger_down(null));
+
+	js_manager manager(stick);
+	check("a manager with no controller is not available", !manager.available);
+	check("and its actions never read as down", !manager.action_is_down("Jump") && !manager.action_is_pressed("Jump"));
+
+	check("add an action with a description", manager.add_action("Jump", "make the duck jump"));
+	int[] jump_combo = {0, 1};
+	check("give it a combo", manager.set_action_buttons("Jump", jump_combo));
+	check("add an action on one button", manager.add_action("Pause", 6));
+	check("add an action with no description", manager.add_action("Quack"));
+	check("a duplicate action is refused", !manager.add_action("Jump"));
+	check("a name with an equals sign is refused", !manager.add_action("Bad=Name"));
+	check("a name with a plus sign is refused", !manager.add_action("Bad+Name"));
+	check("three actions are listed", manager.list_actions().length() == 3);
+	check("in the order they were added", manager.list_actions()[0] == "Jump" && manager.list_actions()[1] == "Pause");
+	check("the single button action has its button", manager.get_action("Pause").required_buttons[0] == 6);
+
+	int[] shoulders = {9, 10};
+	check("set a combo on an action", manager.set_action_buttons("Quack", shoulders));
+	check("the combo took", manager.get_action("Quack").required_buttons.length() == 2);
+
+	// save and load through a file, with no controller in the way
+	string config = "joystick_helpers_selftest_tmp.ini";
+	manager.config_filename = config;
+	check("save writes the file", manager.save());
+	js_manager reloaded(stick, config);
+	reloaded.add_action("Jump");
+	reloaded.add_action("Pause");
+	reloaded.add_action("Quack");
+	check("load reads it back", reloaded.load());
+	check("Jump kept both buttons", reloaded.get_action("Jump").required_buttons.length() == 2);
+	check("Pause kept its one button", reloaded.get_action("Pause").required_buttons[0] == 6);
+	check("Quack kept its shoulders", reloaded.get_action("Quack").required_buttons[1] == 10);
+
+	// a file written with plain newlines, which the original could not read
+	file plain;
+	plain.open(config, "wb");
+	plain.write("//comment\nJump=A+B\nPause=Start\n");
+	plain.close();
+	js_manager plain_manager(stick, config);
+	plain_manager.add_action("Jump");
+	plain_manager.add_action("Pause");
+	check("plain newlines load", plain_manager.load());
+	check("both lines were read", plain_manager.get_action("Pause").required_buttons[0] == 6);
+
+	// save to a path that cannot be opened returns false instead of crashing
+	js_manager bad(stick, "/no_such_directory_here/joystick.ini");
+	bad.add_action("Jump", 0);
+	check("an unwritable path returns false", !bad.save());
+
+	check("a missing config file loads false", !js_manager(stick, "joystick_helpers_selftest_none.ini").load());
+
+	// removing an action
+	check("remove an action", manager.remove_action("Pause"));
+	check("it is gone from the list", manager.list_actions().length() == 2 && manager.list_actions().find("Pause") == -1);
+	check("removing it twice is false", !manager.remove_action("Pause"));
+
+	// the recorder, with no controller
+	js_recorder rec(stick);
+	check("the recorder will not start without a controller", !rec.begin());
+	rec.update();
+	check("and updating it does nothing", !rec.is_recording && !rec.has_captured);
+	check("it does not poll the keyboard by default", rec.cancel_key == -1);
+	js_recorder no_stick(null);
+	check("a recorder on a null stick does not start", !no_stick.begin());
+	no_stick.update();
+
+	// rumble presets
+	rumble_manager rumbles;
+	check("add a preset", rumbles.add(rumble_preset("tap", 100, 200, 80)));
+	check("a duplicate preset is refused", !rumbles.add(rumble_preset("tap", 100, 200, 80)));
+	check("a null preset is refused", !rumbles.add(null));
+	check("get it back by name", rumbles.get("tap").duration == 80);
+	check("a preset that is not there reads as null", rumbles.get("nope") == null);
+	check("playing a preset that is not there is false", !rumbles.play("nope", stick));
+	check("playing a preset on a controller that is not there is false", !rumbles.play("tap", stick));
+	check("a preset on a null controller is false", !rumbles.play("tap", null));
+	check("remove a preset", rumbles.remove("tap"));
+	check("removing it twice is false", !rumbles.remove("tap"));
+
+	// the per-user config path
+	string path = default_config_path("Sightless Coders", "Duck Blaster");
+	check("the default config path ends in the file name", path.substr(path.length() - 13) == "/joystick.ini");
+	check("and has no doubled separator", path.find("//") == -1);
+
+	file_delete(config);
+	print(passed + " checks passed, " + failed + " failed.");
+	if(failed == 0) print("ALL CHECKS PASSED");
+}
