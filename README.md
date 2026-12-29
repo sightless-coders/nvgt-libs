@@ -38,8 +38,8 @@ LICENSE) with the credits above kept intact.
 ```
 include/            one .nvgt per CAEpy .py module, plus achievement, audioutils, cards,
                     collider,
-                    dice, dlg_seens, door, downloader, dynamic_menu_pro, events_and_parcers,
-                    grid_cursor, hip,
+                    dice, dlg_seens, door, downloader, dynamic_menu_item, dynamic_menu_pro,
+                    events_and_parcers, grid_cursor, hip,
                     joystick_helpers,
                     game_map, game_object, hazard, map, music_system, nv_form/ (Ivan Soto's form
                     library, a directory of its own), platform_map, scoreboard, wall_tones,
@@ -372,11 +372,20 @@ What it is: a list of items, arrow keys, letters and numbers to move around it, 
 click, edge, wrap and enter sounds, optional menu music, and a callback per item. A game builds the
 list, sets a few flags, and calls `run_extended()`.
 
+Two files, and that is on purpose. `dynamic_menu_item.nvgt` holds the item class and the
+`menu_callback` funcdef, because that is how the original travelled: the games that carry this menu
+keep the item class in a file of its own and declare the callback in their entry script. A game that
+has neither gets both from here, and `dynamic_menu_pro.nvgt` includes the item module by name, so a
+game that already has one keeps its own.
+
 **One speech call instead of five.** The original kept five screen reader objects and picked one at
 runtime. NVGT has a single `screen_reader_speak(text, interrupt)` that goes wherever the player's
 reader is, so the index machinery is gone rather than renamed. `speech_output` keeps its meaning for
-callers: `0` is the synthesiser, anything above `0` is the screen reader, and one code path sits
-under both.
+callers: `0` is the synthesiser, anything above `0` is the screen reader. The synthesiser is a
+`tts_voice`, a type the engine has without any include, so this module pulls no speech layer in. That
+matters for the games it came from: 95 of them define their own `speak()`, and a module that included
+`speech.nvgt` would collide with every one of those. `force_sapi` still takes the synthesiser even
+when the reader is the chosen output.
 
 **The loop pumps input at the top.** NVGT only updates key state while a script yields, and every
 key branch in this loop continues before the loop's own `wait()`. A wait at the bottom is therefore
@@ -410,8 +419,21 @@ there. `music` is now created in `add_music()`. That is what lets the selftest b
   were `enable_numbers`, `enable_side_scrolling` and `enable_multi_letter_navigation`. A second menu
   inherited the first one's.
 
-The public surface is the original's, with `get_item_letter(item)` added because the selftest needs
-to read what first letter navigation will match, and because a game announcing a key needs it too.
+The class surface is the original's, name for name and arity for arity, with `get_item_letter(item)`
+added because the selftest needs to read what first letter navigation will match, and because a game
+announcing a key needs it too. The fields are public as they were, including `menu_position`, which
+games read from their own code while a menu is up.
+
+Everything outside the class carries a `dmp_` prefix: `dmp_convert_to_pan`, `dmp_lower`, `dmp_left`,
+`dmp_is_digits`, `dmp_fn` and `dmp_translate`. The original called two functions the host game was
+expected to define, `translate()` for item text and `fn()` for sound paths. A module cannot expect a
+host to define them and cannot define them itself without colliding with a host that does, so they
+are hooks here: `menu_text_hook` and `menu_sound_hook`, empty until a game sets one. The same prefix
+keeps `dmp_convert_to_pan` out of the way of a game that has its own `convert_to_pan`, which one of
+the folders in the collection does.
+
+Menu sounds and music load from the filesystem, as they did in the copies this replaces: no pack
+file is passed to `load()`.
 
 ```nvgt
 #include "dynamic_menu_pro.nvgt"

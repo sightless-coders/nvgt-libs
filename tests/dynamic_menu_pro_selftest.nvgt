@@ -74,11 +74,11 @@ void main() {
 	check("but still empties the items", settings.get_item_count() == 0);
 
 	// the pan mapping, including the one-item case that used to divide by zero
-	check("one item sits in the middle of the range", convert_to_pan(1, 1, -25, 25) == 0);
-	check("no items sits in the middle too", convert_to_pan(0, 0, -25, 25) == 0);
-	check("the first of five is at the low end", convert_to_pan(5, 1, -25, 25) == -25);
-	check("the last of five is at the high end", convert_to_pan(5, 5, -25, 25) == 25);
-	check("the middle of five is centred", convert_to_pan(5, 3, -25, 25) == 0);
+	check("one item sits in the middle of the range", dmp_convert_to_pan(1, 1, -25, 25) == 0);
+	check("no items sits in the middle too", dmp_convert_to_pan(0, 0, -25, 25) == 0);
+	check("the first of five is at the low end", dmp_convert_to_pan(5, 1, -25, 25) == -25);
+	check("the last of five is at the high end", dmp_convert_to_pan(5, 5, -25, 25) == 25);
+	check("the middle of five is centred", dmp_convert_to_pan(5, 3, -25, 25) == 0);
 
 	// the sound guards: a name and a file, not one or the other
 	dynamic_menu_pro sounds;
@@ -108,8 +108,8 @@ void main() {
 	check("there is either a screen reader or there is not", hooks.active_sr() <= 1);
 
 	// the two hooks a game replaces
-	check("translate passes text through", translate("Some text") == "Some text");
-	check("fn passes a filename through", fn("sounds/x.ogg") == "sounds/x.ogg");
+	check("the text hook passes text through when it is empty", dmp_translate("Some text") == "Some text");
+	check("the sound hook passes a name through when it is empty", dmp_fn("sounds/x.ogg") == "sounds/x.ogg");
 
 	print(passed + " checks passed, " + failed + " failed.");
 	if(failed == 0) print("ALL CHECKS PASSED");

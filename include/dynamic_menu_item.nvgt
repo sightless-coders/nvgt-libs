@@ -1,0 +1,23 @@
+/* dynamic_menu_item.nvgt - one item of a dynamic_menu_pro menu
+ *
+ * Split out of dynamic_menu_pro.nvgt because that is how the original travelled: the games that
+ * carry this menu keep the item class in a file of its own and declare menu_callback in their entry
+ * script. Swapping the menu into one of them replaces dynamic_menu_pro.nvgt and leaves both of those
+ * where they are, so this module is the stand-in for a game that has neither, and
+ * dynamic_menu_pro.nvgt includes it by that name.
+ *
+ * The class is the original's, unchanged: option holds the text or the file name, is_filename says
+ * which, name is what is spoken or shown, letter is the key first-letter navigation matches, and
+ * activate says whether choosing it fires straight away.
+ */
+
+class dynamic_menu_item {
+	string option;
+	bool is_filename;
+	bool activate;
+	string name;
+	string letter;
+}
+
+// The per-item callback. A non-zero return ends the menu and becomes its result.
+funcdef int menu_callback(dynamic_menu_pro@, string);

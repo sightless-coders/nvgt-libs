@@ -13,8 +13,7 @@
  * Speech: the original could pick one of five screen readers by index, with `screen_reader_is_running`,
  * `screen_reader_speak(index, text)` and `screen_reader_speak_interrupt(index, text)`. NVGT has one
  * screen reader path and one synthesiser, so that machinery is not renamed, it is gone. `speech_output`
- * keeps its meaning as a choice between the two: 0 speaks through the synthesiser (`speak()` from
- * speech.nvgt), anything above 0 speaks through the screen reader (`screen_reader_speak`). `force_sapi`
+ * keeps its meaning as a choice between the two: 0 speaks through the synthesiser (a `tts_voice`), anything above 0 speaks through the screen reader (`screen_reader_speak`). `force_sapi`
  * still forces the synthesiser, through a tts_voice you can supply.
  *
  * The loop waits at the top, before anything reads a key. In this family of copies the wait sat at
@@ -30,7 +29,7 @@
  * Bugs fixed, all of which changed behaviour:
  *   - the three sound guards were inverted: `if (click_sound != "" or !file_exists(click_sound))` plays
  *     an empty name or a missing file, and never skips. They are `and` now.
- *   - convert_to_pan() divided by length - 1, so a one-item menu divided by zero, and the try/catch
+ *   - the pan mapping divided by length - 1, so a one-item menu divided by zero, and the try/catch
  *     around it hid that. A single item now sits in the middle of the range.
  *   - add_item_extended() took filename[0] as the default key, which indexes an empty string when the
  *     item has no filename. The letter now comes from the item's text, lowercased, and is "" when
@@ -50,23 +49,8 @@
  */
 
 #include "sound_pool.nvgt"
-#include "speech.nvgt"
+#include "dynamic_menu_item.nvgt"
 
-class dynamic_menu_item {
-	string option;
-	bool is_filename;
-	bool activate;
-	string name;
-	string letter;
-	dynamic_menu_item() {
-		option = "";
-		is_filename = true;
-		name = "";
-		activate = false;
-	}
-}
-
-/* A volume fade that is stepped by the caller instead of blocking the thread it was called on. */
 class menu_fade {
 	sound@ handle;
 	double target = 0;
@@ -160,15 +144,17 @@ class dynamic_menu_pro {
 	timer voltimer;
 	menu_fade music_fade;
 
-	private tts_voice@ tts_handle;
-	private sound@ sound_handle;
-	private menu_callback@ callback_handle;
-	private string callback_data;
-	private bool running;
-	private int menu_position;
-	private dynamic_menu_item[] item_list;
-	private string multichar;
-	private timer multichar_timer;
+	// Public, as they were: games that carry this menu reach into these fields from their own code,
+	// and one of them reads menu_position to find out where the player is while the menu is up.
+	tts_voice@ tts_handle;
+	sound@ sound_handle;
+	menu_callback@ callback_handle;
+	string callback_data;
+	bool running;
+	int menu_position;
+	dynamic_menu_item[] item_list;
+	string multichar;
+	timer multichar_timer;
 
 	dynamic_menu_pro() {
 		running = false;
@@ -180,16 +166,22 @@ class dynamic_menu_pro {
 	// The engine has one screen reader path and one synthesiser. 0 is the synthesiser, anything above
 	// is the screen reader.
 	void say(const string &in text, bool interrupt = true) {
-		if(speech_output > 0) {
+		// speech_output keeps its meaning: 0 is the synthesiser, anything above 0 is the screen
+		// reader. The reader is one call in NVGT and goes wherever the player's reader is, and the
+		// synthesiser is a tts_voice, which is a type the engine has whether or not speech.nvgt is
+		// included. force_sapi takes the synthesiser even when the reader is the chosen output.
+		if(speech_output > 0 && !force_sapi) {
 			screen_reader_speak(text, interrupt);
 			return;
 		}
-		if(force_sapi) {
-			if(@tts_handle != null) tts_handle.speak_interrupt(text);
-			else speak(text, interrupt);
+		if(@tts_handle == null) @tts_handle = tts_voice();
+		if(@tts_handle == null) {
+			// no synthesiser to be had, so the reader is the only voice left
+			screen_reader_speak(text, interrupt);
 			return;
 		}
-		speak(text, interrupt);
+		if(interrupt) tts_handle.speak_interrupt(text);
+		else tts_handle.speak(text);
 	}
 
 	// What the original asked with screen_reader_is_running(index): is there a screen reader at all.
@@ -244,7 +236,7 @@ class dynamic_menu_pro {
 		// The original took filename[0], which is out of bounds on an empty name. The letter comes from
 		// the item's own text instead, which is what a player types to reach it.
 		string source = (filename.is_empty() ? name : filename);
-		item_list[new_index].letter = (key.is_empty() ? lower_of(left_of(source, 1)) : lower_of(key));
+		item_list[new_index].letter = (key.is_empty() ? dmp_lower(dmp_left(source, 1)) : dmp_lower(key));
 		return new_index + 1;
 	}
 
@@ -277,7 +269,7 @@ class dynamic_menu_pro {
 	void add_music(const string &in musicpath) {
 		if(@music == null) @music = sound();
 		if(music.playing) return;
-		if(!music.load(fn(musicpath))) {
+		if(!music.load(dmp_fn(musicpath))) {
 				alert("Warning", "Failed to add the menu music. This does not affect the game, but the menu will be silent.");
 			return;
 		}
@@ -329,19 +321,19 @@ class dynamic_menu_pro {
 
 	void play_click_sound() {
 		if(!can_play(click_sound)) return;
-		if(enable_side_scrolling) spool.play_stationary_extended(click_sound, false, 0, convert_to_pan(get_item_count(), menu_position, -25, 25), 0, 100, false);
+		if(enable_side_scrolling) spool.play_stationary_extended(click_sound, false, 0, dmp_convert_to_pan(get_item_count(), menu_position, -25, 25), 0, 100, false);
 		else spool.play_stationary(click_sound, false);
 	}
 
 	void play_edge_sound() {
 		if(!can_play(edge_sound)) return;
-		if(enable_side_scrolling) spool.play_stationary_extended(edge_sound, false, 0, convert_to_pan(get_item_count(), menu_position, -25, 25), 0, 100, false);
+		if(enable_side_scrolling) spool.play_stationary_extended(edge_sound, false, 0, dmp_convert_to_pan(get_item_count(), menu_position, -25, 25), 0, 100, false);
 		else spool.play_stationary(edge_sound, false);
 	}
 
 	void play_enter_sound() {
 		if(!can_play(enter_sound)) return;
-		if(enable_side_scrolling) spool.play_stationary_extended(enter_sound, false, 0, convert_to_pan(get_item_count(), menu_position, -25, 25), 0, 100, false);
+		if(enable_side_scrolling) spool.play_stationary_extended(enter_sound, false, 0, dmp_convert_to_pan(get_item_count(), menu_position, -25, 25), 0, 100, false);
 		else spool.play_stationary(enter_sound, false);
 	}
 
@@ -426,7 +418,7 @@ class dynamic_menu_pro {
 			if(is_intro_tts) {
 				say(intro, true);
 			} else {
-				if(!internal_sound.load(fn(intro), @spool.pack_file)) return -1;
+				if(!internal_sound.load(dmp_fn(intro))) return -1;
 				internal_sound.play();
 			}
 		}
@@ -461,8 +453,8 @@ class dynamic_menu_pro {
 			// letter navigation, single and multi
 			if(enable_first_letter_navigation || enable_multi_letter_navigation) {
 				string typed = get_characters();
-				if(!typed.is_empty() && !is_digits(typed)) {
-					string lower = lower_of(typed);
+				if(!typed.is_empty() && !dmp_is_digits(typed)) {
+					string lower = dmp_lower(typed);
 					if(enable_multi_letter_navigation) {
 						if(multichar.is_empty() || multichar_timer.elapsed > 1000) multichar = lower;
 						else multichar += lower;
@@ -629,13 +621,13 @@ class dynamic_menu_pro {
 
 	// ---- helpers ------------------------------------------------------------------------------
 
-	private void speak_focused_item(sound@ internal_sound) {
+	void speak_focused_item(sound@ internal_sound) {
 		if(menu_position < 1 || menu_position > item_list.length()) return;
 		dynamic_menu_item@ it = item_list[menu_position - 1];
 		string secondary = (speak_letter && !it.letter.is_empty() ? " " + it.letter : "");
 		if(it.is_filename) {
 			if(@internal_sound == null) return;
-			if(!internal_sound.load(fn(it.option), @spool.pack_file)) return;
+			if(!internal_sound.load(dmp_fn(it.option))) return;
 			internal_sound.play();
 			return;
 		}
@@ -646,21 +638,21 @@ class dynamic_menu_pro {
 
 	// The first item at or after `from` whose text starts with `needle`, searching forward and then
 	// wrapping once, which is what the original's two loops did.
-	private int find_letter(const string &in needle, int from) {
+	int find_letter(const string &in needle, int from) {
 		if(needle.is_empty()) return 0;
 		int count = item_list.length();
 		for(int i = from; i <= count; i++) {
 			if(i < 1) continue;
-			if(left_of(lower_of(translate(item_list[i - 1].option)), needle.length()) == needle) return i;
+			if(dmp_left(dmp_lower(dmp_translate(item_list[i - 1].option)), needle.length()) == needle) return i;
 		}
 		for(int i = 1; i < from; i++) {
-			if(left_of(lower_of(translate(item_list[i - 1].option)), needle.length()) == needle) return i;
+			if(dmp_left(dmp_lower(dmp_translate(item_list[i - 1].option)), needle.length()) == needle) return i;
 		}
 		return 0;
 	}
 
 	// Shift with the digit row picks items 1 to 13, shift held down picks 14 upwards, as before.
-	private int number_key_target() {
+	int number_key_target() {
 		int base = 0;
 		bool held = key_down(KEY_RSHIFT) || key_down(KEY_LSHIFT);
 		bool fresh = key_up(KEY_RSHIFT) || key_up(KEY_LSHIFT);
@@ -685,11 +677,10 @@ class dynamic_menu_pro {
 	}
 }
 
-funcdef int menu_callback(dynamic_menu_pro@, string);
 
 // The original rebuilt the coordinate line to read a tile; here it is a plain range mapping, and a
 // single item sits in the middle of the range instead of dividing by zero.
-double convert_to_pan(double length, double index, double range1, double range2) {
+double dmp_convert_to_pan(double length, double index, double range1, double range2) {
 	if(length <= 1) return (range1 + range2) / 2;
 	// index is a menu position, so it counts from 1: the first item is the low end of the range.
 	double percent = (index - 1) / (length - 1);
@@ -699,17 +690,17 @@ double convert_to_pan(double length, double index, double range1, double range2)
 }
 
 // The three string helpers the original took from BGT, which NVGT spells differently.
-string lower_of(const string &in text) {
+string dmp_lower(const string &in text) {
 	return text.lower();
 }
 
-string left_of(const string &in text, uint count) {
+string dmp_left(const string &in text, uint count) {
 	if(count == 0) return "";
 	if(count >= text.length()) return text;
 	return text.substr(0, count);
 }
 
-bool is_digits(const string &in text) {
+bool dmp_is_digits(const string &in text) {
 	if(text.is_empty()) return false;
 	for(uint i = 0; i < text.length(); i++) {
 		string c = text.substr(i, 1);
@@ -718,12 +709,22 @@ bool is_digits(const string &in text) {
 	return true;
 }
 
-// Left as they were: hooks a game can replace to translate item text, or to map a sound name to
-// somewhere else. Both return their argument.
-const string translate(const string &in text) {
+// The original called two functions the host game was expected to define: dmp_translate(), which turned
+// an item's text into the text to speak, and dmp_fn(), which mapped a sound name to a path. A module
+// cannot expect a host to define them and cannot define them itself without colliding with a host
+// that does, so they are hooks here, empty until a game sets one. The names carry the dmp_ prefix for
+// the same reason: every name in this module is one a host cannot already have.
+funcdef string dmp_string_hook(const string &in);
+
+dmp_string_hook@ menu_text_hook = null;
+dmp_string_hook@ menu_sound_hook = null;
+
+const string dmp_translate(const string &in text) {
+	if(@menu_text_hook != null) return menu_text_hook(text);
 	return text;
 }
 
-const string fn(const string &in file) {
+const string dmp_fn(const string &in file) {
+	if(@menu_sound_hook != null) return menu_sound_hook(file);
 	return file;
 }
