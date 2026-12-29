@@ -276,6 +276,14 @@ jobs:
           "$NVGT" -I include tests/nv_form_selftest.nvgt 2>&1 | tee /tmp/nvform.log
           { echo '## nv_form selftest'; echo; echo '```'; tail -2 /tmp/nvform.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run the online chat template selftest
+        env:
+          NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
+        run: |
+          set -o pipefail
+          "$NVGT" -I include templates/online_chat/tests/online_chat_selftest.nvgt 2>&1 | tee /tmp/onlinechat.log
+          { echo '## Online chat template selftest'; echo; echo '```'; tail -2 /tmp/onlinechat.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Run the legacy sound plugin selftest
         env:
           NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
