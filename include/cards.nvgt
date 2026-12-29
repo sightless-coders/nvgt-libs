@@ -1,0 +1,458 @@
+/* cards.nvgt - Playing card classes for card games
+ * Supports standard 52-card deck with suits, ranks, and values
+ * Useful for games like Uno, Blackjack, Go Fish, All Fools, etc.
+ *
+ * NVGT - NonVisual Gaming Toolkit
+ * Generated with Claude Code
+ */
+
+enum suit {
+	CLUBS = 0,
+	DIAMONDS = 1,
+	HEARTS = 2,
+	SPADES = 3
+}
+
+enum rank {
+	ACE = 1,
+	TWO = 2,
+	THREE = 3,
+	FOUR = 4,
+	FIVE = 5,
+	SIX = 6,
+	SEVEN = 7,
+	EIGHT = 8,
+	NINE = 9,
+	TEN = 10,
+	JACK = 11,
+	QUEEN = 12,
+	KING = 13
+}
+
+class card {
+	private suit card_suit;
+	private rank card_rank;
+	
+	card() {
+		card_suit = CLUBS;
+		card_rank = ACE;
+	}
+	
+	card(suit s, rank r) {
+		card_suit = s;
+		card_rank = r;
+	}
+	
+	card(int suit_value, int rank_value) {
+		if (suit_value >= 0 && suit_value <= 3) {
+			if (suit_value == 0) card_suit = CLUBS;
+			else if (suit_value == 1) card_suit = DIAMONDS;
+			else if (suit_value == 2) card_suit = HEARTS;
+			else card_suit = SPADES;
+		} else {
+			card_suit = CLUBS;
+		}
+			
+		if (rank_value >= 1 && rank_value <= 13) {
+			if (rank_value == 1) card_rank = ACE;
+			else if (rank_value == 2) card_rank = TWO;
+			else if (rank_value == 3) card_rank = THREE;
+			else if (rank_value == 4) card_rank = FOUR;
+			else if (rank_value == 5) card_rank = FIVE;
+			else if (rank_value == 6) card_rank = SIX;
+			else if (rank_value == 7) card_rank = SEVEN;
+			else if (rank_value == 8) card_rank = EIGHT;
+			else if (rank_value == 9) card_rank = NINE;
+			else if (rank_value == 10) card_rank = TEN;
+			else if (rank_value == 11) card_rank = JACK;
+			else if (rank_value == 12) card_rank = QUEEN;
+			else card_rank = KING;
+		} else {
+			card_rank = ACE;
+		}
+	}
+	
+	suit get_suit() const property {
+		return card_suit;
+	}
+	
+	rank get_rank() const property {
+		return card_rank;
+	}
+	
+	string get_suit_name() const property {
+		switch(card_suit) {
+			case CLUBS: return "Clubs";
+			case DIAMONDS: return "Diamonds";
+			case HEARTS: return "Hearts";
+			case SPADES: return "Spades";
+		}
+		return "Unknown";
+	}
+	
+	string get_rank_name() const property {
+		switch(card_rank) {
+			case ACE: return "Ace";
+			case TWO: return "Two";
+			case THREE: return "Three";
+			case FOUR: return "Four";
+			case FIVE: return "Five";
+			case SIX: return "Six";
+			case SEVEN: return "Seven";
+			case EIGHT: return "Eight";
+			case NINE: return "Nine";
+			case TEN: return "Ten";
+			case JACK: return "Jack";
+			case QUEEN: return "Queen";
+			case KING: return "King";
+		}
+		return "Unknown";
+	}
+	
+	string get_short_suit() const property {
+		switch(card_suit) {
+			case CLUBS: return "C";
+			case DIAMONDS: return "D";
+			case HEARTS: return "H";
+			case SPADES: return "S";
+		}
+		return "?";
+	}
+	
+	string get_short_rank() const property {
+		switch(card_rank) {
+			case ACE: return "A";
+			case TWO: return "2";
+			case THREE: return "3";
+			case FOUR: return "4";
+			case FIVE: return "5";
+			case SIX: return "6";
+			case SEVEN: return "7";
+			case EIGHT: return "8";
+			case NINE: return "9";
+			case TEN: return "10";
+			case JACK: return "J";
+			case QUEEN: return "Q";
+			case KING: return "K";
+		}
+		return "?";
+	}
+	
+	int get_blackjack_value() const property {
+		if (card_rank >= TWO && card_rank <= TEN)
+			return int(card_rank);
+		else if (card_rank >= JACK && card_rank <= KING)
+			return 10;
+		else
+			return 11; // Ace - caller should handle soft/hard totals
+	}
+	
+	int get_face_value() const property {
+		return int(card_rank);
+	}
+	
+	string to_string() const {
+		return get_rank_name() + " of " + get_suit_name();
+	}
+	
+	string to_short_string() const {
+		return get_short_rank() + get_short_suit();
+	}
+	
+	bool get_is_red() property {
+		return card_suit == HEARTS || card_suit == DIAMONDS;
+	}
+	
+	bool get_is_black() property {
+		return card_suit == CLUBS || card_suit == SPADES;
+	}
+	
+	bool get_is_face_card() property {
+		return card_rank >= JACK && card_rank <= KING;
+	}
+	
+	bool get_is_ace() property {
+		return card_rank == ACE;
+	}
+	
+	bool opEquals(const card &in other) const {
+		return card_suit == other.card_suit && card_rank == other.card_rank;
+	}
+	
+	int opCmp(const card &in other) const {
+		if (card_rank != other.card_rank)
+			return int(card_rank) - int(other.card_rank);
+		return int(card_suit) - int(other.card_suit);
+	}
+}
+
+class deck {
+	private card[] cards;
+	private uint current_position;
+	
+	deck() {
+		reset();
+	}
+	
+	void reset() {
+		cards.resize(0);
+		current_position = 0;
+		for (int s = 0; s <= 3; s++) {
+			for (int r = 1; r <= 13; r++) {
+				cards.insert_last(card(suit(s), rank(r)));
+			}
+		}
+	}
+	
+	void shuffle() {
+		for (uint i = cards.length() - 1; i > 0; i--) {
+			uint j = random(0, i);
+			card temp = cards[i];
+			cards[i] = cards[j];
+			cards[j] = temp;
+		}
+		current_position = 0;
+	}
+	
+	card@ deal() {
+		if (current_position >= cards.length())
+			return null;
+		return @cards[current_position++];
+	}
+	
+	card@ peek() {
+		if (current_position >= cards.length())
+			return null;
+		return @cards[current_position];
+	}
+	
+	bool get_has_cards() const property {
+		return current_position < cards.length();
+	}
+	
+	uint get_cards_remaining() const property {
+		return cards.length() - current_position;
+	}
+	
+	uint get_total_cards() const property {
+		return cards.length();
+	}
+	
+	void add_card(const card &in c) {
+		cards.insert_last(c);
+	}
+	
+	bool remove_card(const card &in c) {
+		for (uint i = 0; i < cards.length(); i++) {
+			if (cards[i] == c) {
+				cards.remove_at(i);
+				if (i < current_position)
+					current_position--;
+				return true;
+			}
+		}
+		return false;
+	}
+	
+	void clear() {
+		cards.resize(0);
+		current_position = 0;
+	}
+	
+	card@ get_card(uint index) {
+		if (index >= cards.length())
+			return null;
+		return @cards[index];
+	}
+	
+	array<card@>@ deal_hand(uint count) {
+		array<card@> hand;
+		for (uint i = 0; i < count && has_cards; i++) {
+			card@ c = deal();
+			if (@c != null)
+				hand.insert_last(@c);
+		}
+		return @hand;
+	}
+	
+	string to_string() const {
+		uint remaining = cards.length() - current_position;
+		string result = "Deck: " + remaining + "/" + cards.length() + " cards remaining\n";
+		for (uint i = current_position; i < cards.length() && i < current_position + 5; i++) {
+			result += cards[i].to_string() + "\n";
+		}
+		if (remaining > 5)
+			result += "... and " + (remaining - 5) + " more cards";
+		return result;
+	}
+}
+
+class hand {
+	private array<card@> cards;
+	
+	hand() {
+		clear();
+	}
+	
+	void add_card(card@ c) {
+		if (@c != null)
+			cards.insert_last(@c);
+	}
+	
+	bool remove_card(const card &in c) {
+		for (uint i = 0; i < cards.length(); i++) {
+			if (cards[i] == c) {
+				cards.remove_at(i);
+				return true;
+			}
+		}
+		return false;
+	}
+	
+	card@ remove_card(uint index) {
+		if (index >= cards.length())
+			return null;
+		card@ c = @cards[index];
+		cards.remove_at(index);
+		return @c;
+	}
+	
+	void clear() {
+		cards.resize(0);
+	}
+	
+	uint get_size() const property {
+		return cards.length();
+	}
+	
+	bool get_empty() const property {
+		return cards.length() == 0;
+	}
+	
+	card@ get_card(uint index) {
+		if (index >= cards.length())
+			return null;
+		return @cards[index];
+	}
+	
+	bool has_card(const card &in c) const {
+		for (uint i = 0; i < cards.length(); i++) {
+			if (cards[i] == c)
+				return true;
+		}
+		return false;
+	}
+	
+	bool has_suit(suit s) const {
+		for (uint i = 0; i < cards.length(); i++) {
+			if (cards[i].get_suit() == s)
+				return true;
+		}
+		return false;
+	}
+	
+	bool has_rank(rank r) const {
+		for (uint i = 0; i < cards.length(); i++) {
+			if (cards[i].get_rank() == r)
+				return true;
+		}
+		return false;
+	}
+	
+	uint count_suit(suit s) const {
+		uint count = 0;
+		for (uint i = 0; i < cards.length(); i++) {
+			if (cards[i].get_suit() == s)
+				count++;
+		}
+		return count;
+	}
+	
+	uint count_rank(rank r) const {
+		uint count = 0;
+		for (uint i = 0; i < cards.length(); i++) {
+			if (cards[i].get_rank() == r)
+				count++;
+		}
+		return count;
+	}
+	
+	int get_blackjack_value() const property {
+		int total = 0;
+		uint aces = 0;
+		
+		for (uint i = 0; i < cards.length(); i++) {
+			if (cards[i].get_is_ace())
+				aces++;
+			else
+				total += cards[i].get_blackjack_value();
+		}
+		
+		for (uint i = 0; i < aces; i++) {
+			if (total + 11 <= 21)
+				total += 11;
+			else
+				total += 1;
+		}
+		
+		return total;
+	}
+	
+	bool get_is_blackjack() const property {
+		return cards.length() == 2 && get_blackjack_value() == 21;
+	}
+	
+	bool get_is_bust() const property {
+		return get_blackjack_value() > 21;
+	}
+	
+	void sort_by_rank() {
+		for (uint i = 0; i < cards.length() - 1; i++) {
+			for (uint j = i + 1; j < cards.length(); j++) {
+				if (cards[i].get_rank() > cards[j].get_rank()) {
+					card@ temp = @cards[i];
+					@cards[i] = @cards[j];
+					@cards[j] = @temp;
+				}
+			}
+		}
+	}
+	
+	void sort_by_suit() {
+		for (uint i = 0; i < cards.length() - 1; i++) {
+			for (uint j = i + 1; j < cards.length(); j++) {
+				if (cards[i].get_suit() > cards[j].get_suit()) {
+					card@ temp = @cards[i];
+					@cards[i] = @cards[j];
+					@cards[j] = @temp;
+				}
+			}
+		}
+	}
+	
+	string to_string() const {
+		if (cards.length() == 0)
+			return "Empty hand";
+			
+		string result = "Hand (" + cards.length() + " cards): ";
+		for (uint i = 0; i < cards.length(); i++) {
+			if (i > 0)
+				result += ", ";
+			result += cards[i].to_string();
+		}
+		return result;
+	}
+	
+	string to_short_string() const {
+		if (cards.length() == 0)
+			return "Empty";
+			
+		string result = "";
+		for (uint i = 0; i < cards.length(); i++) {
+			if (i > 0)
+				result += " ";
+			result += cards[i].to_short_string();
+		}
+		return result;
+	}
+}

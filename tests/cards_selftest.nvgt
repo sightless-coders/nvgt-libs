@@ -1,0 +1,101 @@
+// cards_selftest.nvgt - headless checks for the card, deck and hand classes.
+// Run with: nvgt -I include tests/cards_selftest.nvgt
+#include "../include/cards.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok) {
+	if (ok) print("PASS " + name);
+	else { print("FAIL " + name); failures++; }
+}
+
+void main() {
+	// A fresh deck: every card once, nothing dealt yet.
+	deck d;
+	check("a fresh deck holds 52 cards", d.total_cards == 52);
+	check("all 52 are still to come", d.cards_remaining == 52);
+	check("a fresh deck has cards", d.has_cards);
+
+	// Dealing moves the cursor and hands back the card.
+	card@ first = d.deal();
+	check("the first card dealt is not null", @first != null);
+	check("one card is gone", d.cards_remaining == 51);
+	check("peek does not deal", (@d.peek() != null) && d.cards_remaining == 51);
+
+	int dealt = 1;
+	while (@d.deal() != null) dealt++;
+	check("all 52 can be dealt", dealt == 52);
+	check("an empty deck has no cards", !d.has_cards);
+	check("dealing an empty deck gives null", @d.deal() == null);
+
+	// Shuffling keeps the deck whole and starts it over.
+	d.shuffle();
+	check("shuffling leaves 52 cards", d.total_cards == 52);
+	check("shuffling puts the cursor back", d.cards_remaining == 52);
+
+	// Card values.
+	check("an ace is 11 in blackjack", card(SPADES, ACE).blackjack_value == 11);
+	check("a king is 10 in blackjack", card(HEARTS, KING).blackjack_value == 10);
+	check("a seven is 7 in blackjack", card(CLUBS, SEVEN).blackjack_value == 7);
+	check("a king's face value is 13", card(HEARTS, KING).face_value == 13);
+	check("the queen of hearts is red", card(HEARTS, QUEEN).is_red);
+	check("the queen of spades is black", card(SPADES, QUEEN).is_black);
+	check("a jack is a face card", card(DIAMONDS, JACK).is_face_card);
+	check("a ten is not a face card", !card(DIAMONDS, TEN).is_face_card);
+	check("an ace is an ace", card(CLUBS, ACE).is_ace);
+	check("names read out", card(SPADES, ACE).to_string() == "Ace of Spades");
+
+	// Hands and the ace rule: 11 while it fits, 1 when it would bust.
+	hand h;
+	card a1(SPADES, ACE);
+	card six(HEARTS, SIX);
+	h.add_card(a1);
+	h.add_card(six);
+	check("ace and six is 17", h.blackjack_value == 17);
+	card ten(CLUBS, TEN);
+	h.add_card(ten);
+	check("ace and six and ten is 17, not 27", h.blackjack_value == 17);
+	check("that hand is not a blackjack", !h.is_blackjack);
+	check("that hand is not bust", !h.is_bust);
+
+	hand bj;
+	card a2(HEARTS, ACE);
+	card king(DIAMONDS, KING);
+	bj.add_card(a2);
+	bj.add_card(king);
+	check("ace and king is 21", bj.blackjack_value == 21);
+	check("two cards making 21 is a blackjack", bj.is_blackjack);
+
+	hand bust;
+	card nine1(SPADES, NINE);
+	card nine2(HEARTS, NINE);
+	card four(CLUBS, FOUR);
+	bust.add_card(nine1);
+	bust.add_card(nine2);
+	bust.add_card(four);
+	check("nine, nine, four is 22", bust.blackjack_value == 22);
+	check("22 is bust", bust.is_bust);
+
+	// Sorting, and the hand's own bookkeeping.
+	hand s;
+	card k(SPADES, KING);
+	card two(HEARTS, TWO);
+	card q(CLUBS, QUEEN);
+	s.add_card(k);
+	s.add_card(two);
+	s.add_card(q);
+	check("three cards in the hand", !s.empty);
+	s.sort_by_rank();
+	check("sorted by rank, the two comes first", s.get_card(0).rank_name == "Two");
+	check("sorted by rank, the king is last", s.get_card(2).rank_name == "King");
+	s.sort_by_suit();
+	check("sorted by suit, the clubs come first", s.get_card(0).suit_name == "Clubs");
+	check("the hand knows it holds a king", s.has_rank(KING));
+	check("the hand knows it holds no ace", !s.has_rank(ACE));
+	check("the hand knows it holds a spade", s.has_suit(SPADES));
+	s.clear();
+	check("a cleared hand is empty", s.empty);
+
+	print(failures == 0 ? "ALL CHECKS PASSED" : (failures + " CHECK(S) FAILED"));
+	exit(failures);
+}

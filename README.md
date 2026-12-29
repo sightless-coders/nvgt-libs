@@ -34,9 +34,9 @@ LICENSE) with the credits above kept intact.
 ## What is in the box
 
 ```
-include/            one .nvgt per CAEpy .py module
+include/            one .nvgt per CAEpy .py module, plus cards.nvgt
 examples/sound_maze/ a small playable game built on the framework
-tests/selftest.nvgt  headless checks for the ported maths and helpers
+tests/              headless checks, one selftest per library
 ```
 
 ## Module map
@@ -84,6 +84,43 @@ here and marked in the source:
   after every entry, and then read from the wrong offset; the first binding came back
   empty. It now normalises line endings, drops blank lines and reads from after the
   count.
+
+## cards
+
+Playing card classes for card games: a standard 52-card deck with suits, ranks and values,
+in two enums and three classes.
+
+- `enum suit` (clubs, diamonds, hearts, spades) and `enum rank` (ace through king).
+- `card`: suit and rank, `suit_name`, `rank_name`, `short_suit` and `short_rank` for
+  speaking it, `is_red`, `is_black`, `is_face_card`, `is_ace`, `face_value`, a
+  `blackjack_value` (10 for a face card, 11 for an ace, its own number otherwise),
+  `to_string` and `to_short_string`, and `==` and `<` so cards compare and sort.
+- `deck`: a full 52-card deck when it is made; `reset`, `shuffle` (Fisher-Yates), `deal`,
+  `peek`, `deal_hand`, `has_cards`, `cards_remaining`, `total_cards`, `add_card`,
+  `remove_card`, `clear`, `get_card` and `to_string`.
+- `hand`: `add_card`, `remove_card` by card or by index, `clear`, `empty`, `get_card`,
+  `has_card`, `has_suit`, `has_rank`, a `blackjack_value` that counts an ace as 1 when 11
+  would bust the hand, `is_blackjack`, `is_bust`, `sort_by_rank`, `sort_by_suit`, and
+  `to_string` / `to_short_string`.
+
+`deal()` and `peek()` hand back a handle to the card inside the deck (`card@`), and null
+once the deck is empty, so copy the card out if you need it to outlive the deck.
+
+```
+#include "cards.nvgt"
+
+void main() {
+	deck d;
+	d.shuffle();
+	hand h;
+	h.add_card(d.deal());
+	h.add_card(d.deal());
+	print(h.to_string() + ", " + h.blackjack_value + " points");
+}
+```
+
+`tests/cards_selftest.nvgt` checks the deck, the card values and the ace rule, and runs in
+CI with the other selftests.
 
 ## Building
 
