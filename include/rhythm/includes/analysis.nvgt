@@ -1,0 +1,399 @@
+/* rhythm/analysis.nvgt - offline audio analysis for the NVGT rhythm engine.
+ *
+ * Pure NVGT script. Uses the built-in audio_decoder to pull decoded float PCM
+ * out of any file NVGT can read (mp3/ogg/wav/flac), then runs:
+ *   - BPM (tempo) estimation via a spectral-flux onset envelope + autocorrelation
+ *   - onset detection (times, in ms) via adaptive peak-picking
+ *   - silence-trim bounds (where real audio starts / ends)
+ *
+ * Nothing here touches the audio device; it is safe to run on a worker thread.
+ */
+
+namespace rhythm {
+
+const double PI = 3.14159265358979323846;
+
+// ---------------------------------------------------------------------------
+// Result types
+// ---------------------------------------------------------------------------
+class bpm_result {
+	float bpm = 0.0;          // best estimate
+	float confidence = 0.0;   // 0..1, peak strength relative to the field
+	float beat_offset_ms = 0; // time of the first beat (phase of the grid)
+	bool ok = false;
+}
+
+class trim_bounds {
+	uint64 start_frame = 0;   // first content frame (native PCM frame index)
+	uint64 end_frame = 0;     // one past last content frame
+	uint sample_rate = 0;     // native sample rate of the analysed file
+	uint channels = 0;
+	float start_ms = 0.0;
+	float end_ms = 0.0;
+	bool ok = false;
+	uint64 frame_count() const { return end_frame > start_frame ? end_frame - start_frame : 0; }
+}
+
+class loop_points {
+	double start_ms = 0.0;    // where the loop restarts to
+	double end_ms = 0.0;      // where playback jumps back from
+	double seam_score = 0.0;  // -1..1 waveform match at the seam (higher = cleaner)
+	bool ok = false;
+	double length_ms() const { return end_ms - start_ms; }
+}
+
+// ---------------------------------------------------------------------------
+// FFT (iterative radix-2 Cooley-Tukey, in place, size must be a power of two)
+// ---------------------------------------------------------------------------
+void fft(double[]@ re, double[]@ im, bool inverse = false) {
+	int n = re.length();
+	// bit-reversal permutation
+	for (int i = 1, j = 0; i < n; i++) {
+		int bit = n >> 1;
+		for (; (j & bit) != 0; bit >>= 1) j ^= bit;
+		j ^= bit;
+		if (i < j) {
+			double t = re[i]; re[i] = re[j]; re[j] = t;
+			t = im[i]; im[i] = im[j]; im[j] = t;
+		}
+	}
+	for (int len = 2; len <= n; len <<= 1) {
+		double ang = 2.0 * PI / len * (inverse ? 1.0 : -1.0);
+		double wr = cos(ang), wi = sin(ang);
+		for (int i = 0; i < n; i += len) {
+			double cr = 1.0, ci = 0.0;
+			for (int k = 0; k < (len >> 1); k++) {
+				int a = i + k, b = i + k + (len >> 1);
+				double xr = re[b] * cr - im[b] * ci;
+				double xi = re[b] * ci + im[b] * cr;
+				re[b] = re[a] - xr; im[b] = im[a] - xi;
+				re[a] += xr; im[a] += xi;
+				double ncr = cr * wr - ci * wi;
+				ci = cr * wi + ci * wr; cr = ncr;
+			}
+		}
+	}
+	if (inverse) for (int i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+}
+
+// ---------------------------------------------------------------------------
+// The analyzer: decode once, then answer many questions.
+// ---------------------------------------------------------------------------
+class audio_analyzer {
+	// Analysis-rate mono signal used for tempo / onset work.
+	float[] mono;
+	uint analysis_rate = 22050;
+
+	// Onset novelty envelope (spectral flux) and its frame rate.
+	double[] novelty;
+	double novelty_rate = 0.0; // novelty samples per second
+
+	int fft_size = 1024;
+	int hop = 512;
+
+	bool loaded = false;
+	string last_error;
+
+	// Decode `path` to mono at `analysis_rate`, then compute the novelty curve.
+	bool analyze(const string&in path, uint rate = 22050) {
+		analysis_rate = rate;
+		loaded = false;
+		if (!_decode_mono(path, analysis_rate, mono)) { last_error = "decode failed"; return false; }
+		if (mono.length() < uint(fft_size * 2)) { last_error = "audio too short"; return false; }
+		_build_novelty();
+		loaded = true;
+		return true;
+	}
+
+	// --- Tempo -------------------------------------------------------------
+	// prefer_bpm + prior_width form a log-normal perceptual weighting that
+	// disambiguates octave errors (half / double tempo) toward the tempo range
+	// humans actually tap. Widen prior_width toward a large number to disable.
+	bpm_result detect_bpm(float min_bpm = 70.0, float max_bpm = 180.0, float prefer_bpm = 125.0, float prior_width = 0.9) {
+		bpm_result r;
+		if (!loaded || novelty.length() < 16) { return r; }
+
+		// Normalize novelty (zero mean) for autocorrelation.
+		double[] nv = _normalized_novelty();
+		int N = nv.length();
+
+		double best_score = -1.0, sum_score = 0.0, count = 0.0;
+		float best_bpm = 0.0;
+		// Fine BPM grid. For each candidate, sum autocorrelation at the beat
+		// period and a few harmonics (the true beat period peaks at all of
+		// them), then weight by the perceptual tempo prior.
+		for (float bpm = min_bpm; bpm <= max_bpm; bpm += 0.2) {
+			double score = _tempo_score(nv, bpm) * _tempo_weight(bpm, prefer_bpm, prior_width);
+			if (score < 0.0) continue;
+			sum_score += score; count += 1.0;
+			if (score > best_score) { best_score = score; best_bpm = bpm; }
+		}
+		if (best_bpm <= 0.0) return r;
+
+		// Refine to 0.02 BPM around the winner.
+		float lo = best_bpm - 0.5, hi = best_bpm + 0.5;
+		for (float bpm = lo; bpm <= hi; bpm += 0.02) {
+			double score = _tempo_score(nv, bpm) * _tempo_weight(bpm, prefer_bpm, prior_width);
+			if (score > best_score) { best_score = score; best_bpm = bpm; }
+		}
+
+		double mean = count > 0 ? sum_score / count : 1.0;
+		r.bpm = best_bpm;
+		r.confidence = mean > 0 ? float(_clamp((best_score / mean - 1.0) / 2.0, 0.0, 1.0)) : 0.0;
+		// Anchor the grid to the first strong onset (songs nearly always start
+		// on a beat); fall back to the comb-phase estimate if none was found.
+		double[]@ on = detect_onsets();
+		r.beat_offset_ms = on.length() > 0 ? float(on[0]) : _estimate_beat_offset(best_bpm);
+		r.ok = true;
+		return r;
+	}
+
+	// Sum of autocorrelation at the beat period and its first few harmonics.
+	private double _tempo_score(double[]@ nv, float bpm) {
+		int N = nv.length();
+		double period = 60.0 * novelty_rate / bpm;
+		if (period < 2.0 || period * 2.0 >= N) return -1.0;
+		return _autocorr(nv, period)
+		     + 0.6 * _autocorr(nv, period * 2.0)
+		     + 0.4 * _autocorr(nv, period * 3.0)
+		     + 0.3 * _autocorr(nv, period * 4.0);
+	}
+
+	// Log-normal perceptual tempo prior, centered on prefer_bpm.
+	private double _tempo_weight(float bpm, float prefer, float width) {
+		double lg = log(double(bpm) / prefer) / log(2.0); // octaves from center
+		double z = lg / width;
+		return exp(-0.5 * z * z);
+	}
+
+	// --- Onsets ------------------------------------------------------------
+	// Returns onset times in milliseconds.
+	double[]@ detect_onsets(float sensitivity = 1.5, float min_gap_ms = 60.0) {
+		double[] onsets;
+		if (!loaded) return onsets;
+		int N = novelty.length();
+		int win = int(novelty_rate * 0.15); // local window ~150ms for threshold
+		if (win < 3) win = 3;
+		int min_gap = int(min_gap_ms / 1000.0 * novelty_rate);
+		if (min_gap < 1) min_gap = 1;
+		int last = -min_gap - 1;
+		for (int i = 1; i < N - 1; i++) {
+			// adaptive threshold: local mean * sensitivity
+			int a = i - win; if (a < 0) a = 0;
+			int b = i + win; if (b >= N) b = N - 1;
+			double m = 0.0;
+			for (int j = a; j <= b; j++) m += novelty[j];
+			m /= (b - a + 1);
+			double thr = m * sensitivity;
+			if (novelty[i] > thr && novelty[i] >= novelty[i-1] && novelty[i] > novelty[i+1] && i - last >= min_gap) {
+				onsets.insert_last(_frame_time_ms(i));
+				last = i;
+			}
+		}
+		return onsets;
+	}
+
+	// --- Silence trim ------------------------------------------------------
+	// Static: opens the file at its NATIVE rate/channels so returned frame
+	// indices line up with a `sound` loaded from the same file.
+	trim_bounds find_silence_bounds(const string&in path, float threshold_db = -50.0, float pad_ms = 8.0) {
+		trim_bounds tb;
+		audio_decoder dec;
+		if (!dec.open(path)) { return tb; }
+		tb.sample_rate = dec.sample_rate;
+		tb.channels = dec.channels;
+		uint ch = dec.channels; if (ch == 0) ch = 1;
+		uint sr = dec.sample_rate; if (sr == 0) return tb;
+
+		int winf = int(0.010 * sr); if (winf < 1) winf = 1; // 10ms RMS window
+		double thresh = pow(10.0, threshold_db / 20.0);      // linear amplitude
+
+		uint64 first = 0xFFFFFFFFFFFFFFFF, lastFrame = 0, cur = 0;
+		double acc = 0.0; int nAcc = 0; uint64 winStart = 0;
+		while (true) {
+			float[]@ c = dec.read(16384);
+			if (c is null || c.length() == 0) break;
+			uint frames = c.length() / ch;
+			for (uint f = 0; f < frames; f++) {
+				double s = 0.0;
+				for (uint k = 0; k < ch; k++) { float v = c[f*ch+k]; s += double(v)*v; }
+				acc += s / ch; nAcc++;
+				if (nAcc >= winf) {
+					double rms = sqrt(acc / nAcc);
+					if (rms >= thresh) {
+						if (first == 0xFFFFFFFFFFFFFFFF) first = winStart;
+						lastFrame = cur + 1;
+					}
+					acc = 0.0; nAcc = 0; winStart = cur + 1;
+				}
+				cur++;
+			}
+		}
+		if (first == 0xFFFFFFFFFFFFFFFF) { // whole file was silent
+			tb.start_frame = 0; tb.end_frame = cur; tb.ok = true;
+			tb.end_ms = float(double(cur) / sr * 1000.0);
+			return tb;
+		}
+		uint64 pad = uint64(pad_ms / 1000.0 * sr);
+		tb.start_frame = first > pad ? first - pad : 0;
+		tb.end_frame = lastFrame + pad < cur ? lastFrame + pad : cur;
+		tb.start_ms = float(double(tb.start_frame) / sr * 1000.0);
+		tb.end_ms = float(double(tb.end_frame) / sr * 1000.0);
+		tb.ok = true;
+		return tb;
+	}
+
+	// --- Loop points -------------------------------------------------------
+	// Auto loop over the trimmed content of the analysed file (the common case:
+	// a game-music file that is itself one seamless loop). The loop end is then
+	// nudged within +/- refine_ms so the waveform at the seam best matches the
+	// loop start, for a click-free join. Operates on the analysis-rate mono
+	// buffer; results are in ms (convert to frames when applying to a sound).
+	loop_points find_loop_points(float threshold_db = -50.0, float refine_ms = 40.0) {
+		loop_points lp;
+		if (!loaded) return lp;
+		double thresh = pow(10.0, threshold_db / 20.0);
+		int n = mono.length();
+		// content bounds from the mono envelope (10ms RMS windows)
+		int win = int(0.010 * analysis_rate); if (win < 1) win = 1;
+		int firstS = -1, lastS = 0;
+		for (int i = 0; i + win <= n; i += win) {
+			double acc = 0.0;
+			for (int j = 0; j < win; j++) { float v = mono[i+j]; acc += double(v)*v; }
+			if (sqrt(acc / win) >= thresh) { if (firstS < 0) firstS = i; lastS = i + win; }
+		}
+		if (firstS < 0) return lp; // silent
+		double startf = firstS, endf = lastS;
+
+		// Refine the end so a short window there matches the loop-start window.
+		int wlen = int(0.020 * analysis_rate); if (wlen < 8) wlen = 8;
+		int r = int(refine_ms / 1000.0 * analysis_rate);
+		if (int(startf) + wlen < n) {
+			double best = -2.0; int bestEnd = int(endf);
+			for (int e = int(endf) - r; e <= int(endf) + r; e++) {
+				if (e - wlen < int(startf) + wlen || e >= n) continue;
+				double c = _seam_corr(int(startf), e - wlen, wlen);
+				if (c > best) { best = c; bestEnd = e; }
+			}
+			endf = bestEnd; lp.seam_score = best;
+		}
+		lp.start_ms = startf / analysis_rate * 1000.0;
+		lp.end_ms = endf / analysis_rate * 1000.0;
+		lp.ok = lp.end_ms > lp.start_ms;
+		return lp;
+	}
+
+	// Normalized cross-correlation of two mono windows (each `len` samples).
+	private double _seam_corr(int a, int b, int len) {
+		double sa = 0.0, sb = 0.0, sab = 0.0;
+		for (int i = 0; i < len; i++) { double x = mono[a+i], y = mono[b+i]; sa += x*x; sb += y*y; sab += x*y; }
+		double d = sqrt(sa) * sqrt(sb);
+		return d > 0.0 ? sab / d : 0.0;
+	}
+
+	// =======================================================================
+	// internals
+	// =======================================================================
+	private bool _decode_mono(const string&in path, uint rate, float[]@ dst) {
+		audio_decoder dec;
+		if (!dec.open(path, null, rate, 1)) return false;
+		uint64 len = dec.length_frames;
+		if (len == 0) len = 1 << 20;
+		dst.resize(uint(len));
+		uint64 pos = 0;
+		while (true) {
+			float[]@ c = dec.read(32768);
+			if (c is null || c.length() == 0) break;
+			uint got = c.length(); // channels==1
+			if (pos + got > dst.length()) dst.resize(uint(pos + got));
+			for (uint i = 0; i < got; i++) dst[uint(pos) + i] = c[i];
+			pos += got;
+		}
+		dst.resize(uint(pos));
+		return pos > 0;
+	}
+
+	private void _build_novelty() {
+		int n = fft_size;
+		novelty.resize(0);
+		novelty_rate = double(analysis_rate) / hop;
+		// Hann window
+		double[] window(n);
+		for (int i = 0; i < n; i++) window[i] = 0.5 * (1.0 - cos(2.0 * PI * i / (n - 1)));
+		double[] re(n), im(n);
+		double[] prevMag(n / 2 + 1);
+		for (int i = 0; i <= n / 2; i++) prevMag[i] = 0.0;
+		int total = mono.length();
+		bool firstFrame = true;
+		for (int start = 0; start + n <= total; start += hop) {
+			for (int i = 0; i < n; i++) { re[i] = mono[start + i] * window[i]; im[i] = 0.0; }
+			fft(re, im, false);
+			double flux = 0.0;
+			for (int k = 0; k <= n / 2; k++) {
+				double mag = sqrt(re[k]*re[k] + im[k]*im[k]);
+				double d = mag - prevMag[k];
+				if (d > 0.0) flux += d; // half-wave rectified spectral flux
+				prevMag[k] = mag;
+			}
+			if (!firstFrame) novelty.insert_last(flux);
+			firstFrame = false;
+		}
+	}
+
+	private double[]@ _normalized_novelty() {
+		int N = novelty.length();
+		double[] nv(N);
+		double mean = 0.0;
+		for (int i = 0; i < N; i++) mean += novelty[i];
+		mean /= (N > 0 ? N : 1);
+		for (int i = 0; i < N; i++) { nv[i] = novelty[i] - mean; if (nv[i] < 0.0) nv[i] = 0.0; }
+		return nv;
+	}
+
+	// Autocorrelation at a (possibly fractional) lag, linearly interpolated.
+	private double _autocorr(double[]@ nv, double lag) {
+		int N = nv.length();
+		int L = int(lag);
+		double frac = lag - L;
+		double sum = 0.0;
+		int last = N - L - 2;
+		for (int i = 0; i < last; i++) {
+			double y = nv[i + L] * (1.0 - frac) + nv[i + L + 1] * frac;
+			sum += nv[i] * y;
+		}
+		return last > 0 ? sum / last : 0.0;
+	}
+
+	// Find the phase of the beat grid: slide a comb of the given period across
+	// the novelty (at sub-frame resolution, interpolated) and pick the phase
+	// that captures the most onset energy. Returned as the first beat time (ms).
+	private float _estimate_beat_offset(float bpm) {
+		int N = novelty.length();
+		double period = 60.0 * novelty_rate / bpm;
+		if (period < 2.0) return 0.0;
+		double best = -1.0, bestPhase = 0.0;
+		double step = period / 200.0; if (step < 0.02) step = 0.02;
+		for (double phase = 0.0; phase < period; phase += step) {
+			double s = 0.0;
+			for (double p = phase; p < N - 1; p += period) s += _interp(novelty, p);
+			if (s > best) { best = s; bestPhase = phase; }
+		}
+		return float(_frame_time_ms(bestPhase));
+	}
+
+	private double _interp(double[]@ a, double x) {
+		int i = int(x); double f = x - i;
+		return a[i] * (1.0 - f) + a[i + 1] * f;
+	}
+
+	// Time (ms) at the center of novelty frame k. novelty[k] is built from the
+	// STFT window starting at sample (k+1)*hop (frame 0 seeds the spectrum),
+	// and we anchor onsets/offset to the window center.
+	private double _frame_time_ms(double k) {
+		return ((k + 1.0) * hop + fft_size * 0.5) / analysis_rate * 1000.0;
+	}
+
+	private double _clamp(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
+}
+
+} // namespace rhythm

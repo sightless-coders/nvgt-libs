@@ -1,0 +1,306 @@
+{
+  "name": "Echo",
+  "bpm": 96,
+  "beats_per_bar": 4,
+  "ticks_per_beat": 48,
+  "events": [
+    {
+      "beat": 0,
+      "cue": "say:Echo. Listen to the pattern, then play it back on the space bar."
+    },
+    {
+      "beat": 4,
+      "cue": "count"
+    },
+    {
+      "beat": 5,
+      "cue": "count"
+    },
+    {
+      "beat": 6,
+      "cue": "count"
+    },
+    {
+      "beat": 7,
+      "cue": "count"
+    },
+    {
+      "beat": 8,
+      "cue": "say:Round 1. 2 notes."
+    },
+    {
+      "beat": 12.0,
+      "cue": "call0"
+    },
+    {
+      "beat": 16.0,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 14.0,
+      "cue": "call1"
+    },
+    {
+      "beat": 18.0,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 20,
+      "cue": "say:Round 2. 3 notes."
+    },
+    {
+      "beat": 24.0,
+      "cue": "call0"
+    },
+    {
+      "beat": 28.0,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 25.5,
+      "cue": "call1"
+    },
+    {
+      "beat": 29.5,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 27.0,
+      "cue": "call2"
+    },
+    {
+      "beat": 31.0,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 32,
+      "cue": "say:Round 3. 4 notes."
+    },
+    {
+      "beat": 36.0,
+      "cue": "call0"
+    },
+    {
+      "beat": 40.0,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 37.0,
+      "cue": "call1"
+    },
+    {
+      "beat": 41.0,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 38.0,
+      "cue": "call2"
+    },
+    {
+      "beat": 42.0,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 39.0,
+      "cue": "call3"
+    },
+    {
+      "beat": 43.0,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 44,
+      "cue": "say:Round 4. 5 notes."
+    },
+    {
+      "beat": 48.0,
+      "cue": "call0"
+    },
+    {
+      "beat": 52.0,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 49.0,
+      "cue": "call1"
+    },
+    {
+      "beat": 53.0,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 49.5,
+      "cue": "call2"
+    },
+    {
+      "beat": 53.5,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 50.5,
+      "cue": "call3"
+    },
+    {
+      "beat": 54.5,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 51.5,
+      "cue": "call0"
+    },
+    {
+      "beat": 55.5,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 56,
+      "cue": "say:Round 5. 5 notes."
+    },
+    {
+      "beat": 60.0,
+      "cue": "call0"
+    },
+    {
+      "beat": 64.0,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 61.0,
+      "cue": "call1"
+    },
+    {
+      "beat": 65.0,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 62.0,
+      "cue": "call2"
+    },
+    {
+      "beat": 66.0,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 62.5,
+      "cue": "call3"
+    },
+    {
+      "beat": 66.5,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 63.5,
+      "cue": "call0"
+    },
+    {
+      "beat": 67.5,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 68,
+      "cue": "say:Round 6. 6 notes."
+    },
+    {
+      "beat": 72.0,
+      "cue": "call0"
+    },
+    {
+      "beat": 76.0,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 72.5,
+      "cue": "call1"
+    },
+    {
+      "beat": 76.5,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 73.5,
+      "cue": "call2"
+    },
+    {
+      "beat": 77.5,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 74.0,
+      "cue": "call3"
+    },
+    {
+      "beat": 78.0,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 74.5,
+      "cue": "call0"
+    },
+    {
+      "beat": 78.5,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 75.5,
+      "cue": "call1"
+    },
+    {
+      "beat": 79.5,
+      "cue": "hit",
+      "input": true,
+      "lane": 0
+    },
+    {
+      "beat": 80,
+      "cue": "say:That is all six rounds."
+    }
+  ]
+}

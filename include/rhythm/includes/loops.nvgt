@@ -1,0 +1,90 @@
+/* rhythm/loops.nvgt - apply silence trims and loop points to a live sound.
+ *
+ * These are NON-DESTRUCTIVE: they constrain playback of an already-loaded
+ * `sound` through its audio_data_source (miniaudio ranges / loop points). No
+ * re-encoding, no temp files, instant, and lossless. Works for mp3/ogg/etc.
+ */
+
+#include "analysis.nvgt"
+#include "conductor.nvgt"
+
+namespace rhythm {
+
+// Constrain a loaded sound to a frame range in the DATASOURCE'S OWN sample rate
+// and seek to the start. Note: a loaded sound is resampled to the engine rate,
+// so its datasource frames are NOT the file's native frames - prefer the ms/
+// trim_bounds overloads below unless you already have datasource frames.
+bool apply_trim(sound@ s, uint64 start_frame, uint64 end_frame) {
+	if (s is null) return false;
+	audio_data_source@ ds = s.get_datasource();
+	if (ds is null) return false;
+	if (!ds.set_range(start_frame, end_frame)) return false;
+	s.seek_in_frames(0); // relative to the new range start
+	return true;
+}
+
+// Trim in milliseconds (rate-independent) - converted to the datasource's rate.
+bool apply_trim_ms(sound@ s, double start_ms, double end_ms) {
+	if (s is null) return false;
+	audio_data_source@ ds = s.get_datasource();
+	if (ds is null) return false;
+	uint sr = ds.sample_rate; if (sr == 0) return false;
+	return apply_trim(s, uint64(start_ms / 1000.0 * sr), uint64(end_ms / 1000.0 * sr));
+}
+bool apply_trim(sound@ s, const trim_bounds&in tb) { return tb.ok && apply_trim_ms(s, tb.start_ms, tb.end_ms); }
+
+// Loop a frame region of a sound: sets the loop point and enables looping so
+// playback jumps end_frame -> start_frame seamlessly.
+bool apply_loop(sound@ s, uint64 start_frame, uint64 end_frame) {
+	if (s is null) return false;
+	audio_data_source@ ds = s.get_datasource();
+	if (ds is null) return false;
+	if (!ds.set_loop_point(start_frame, end_frame)) return false;
+	s.looping = true;
+	return true;
+}
+
+// Loop a region given in milliseconds (converted via the sound's sample rate).
+bool apply_loop_ms(sound@ s, double start_ms, double end_ms) {
+	if (s is null) return false;
+	audio_data_source@ ds = s.get_datasource();
+	if (ds is null) return false;
+	uint sr = ds.sample_rate; if (sr == 0) return false;
+	return apply_loop(s, uint64(start_ms / 1000.0 * sr), uint64(end_ms / 1000.0 * sr));
+}
+bool apply_loop(sound@ s, const loop_points&in lp) { return lp.ok && apply_loop_ms(s, lp.start_ms, lp.end_ms); }
+
+// Loop between two musical beats using a conductor's bpm/offset.
+bool apply_loop_beats(sound@ s, conductor@ c, double start_beat, double end_beat) {
+	return apply_loop_ms(s, c.time_of_beat(start_beat), c.time_of_beat(end_beat));
+}
+
+// Convert a musical bar range into a loop region in ms (no sound needed).
+loop_points loop_region_bars(double bpm, double offset_ms, int beats_per_bar, int start_bar, int bars) {
+	loop_points lp;
+	double beat = 60000.0 / bpm;
+	lp.start_ms = offset_ms + double(start_bar) * beats_per_bar * beat;
+	lp.end_ms = lp.start_ms + double(bars) * beats_per_bar * beat;
+	lp.ok = bars > 0;
+	return lp;
+}
+
+// One-call convenience: analyze `path`, trim leading/trailing silence, and loop
+// the trimmed content on an already-loaded sound. Returns the detected bpm
+// result so the caller can build a conductor. `s` must be loaded from `path`.
+bpm_result auto_prepare(sound@ s, const string&in path, bool do_trim = true, bool do_loop = true, float threshold_db = -50.0) {
+	audio_analyzer an;
+	bpm_result r;
+	if (!an.analyze(path)) return r;
+	r = an.detect_bpm();
+	trim_bounds tb = an.find_silence_bounds(path, threshold_db);
+	if (do_trim && tb.ok) apply_trim(s, tb);
+	if (do_loop) {
+		// With a range applied, loop the whole (now trimmed) range.
+		audio_data_source@ ds = s.get_datasource();
+		if (ds !is null) { apply_loop(s, 0, ds.length_frames); }
+	}
+	return r;
+}
+
+} // namespace rhythm

@@ -1,0 +1,18 @@
+/* rhythm_engine.nvgt - NVGT rhythm engine (umbrella include).
+ *
+ * A pure-NVGT toolkit for building rhythm games: offline audio analysis
+ * (BPM, onsets, silence trimming, loop points) plus a real-time timing core
+ * (conductor, metronome) and a note/judgment/scoring layer.
+ *
+ * Just  #include "rhythm_engine.nvgt"  and use the rhythm:: namespace.
+ */
+#include "includes/analysis.nvgt"    // audio_analyzer: bpm, onsets, silence, loops
+#include "includes/conductor.nvgt"   // conductor + metronome (real-time beat clock)
+#include "includes/chart.nvgt"       // beatmap: notes (taps + holds), judgment, scoring, ranking
+#include "includes/sequencer.nvgt"   // beat-scheduled cue events, call-and-response, count-in
+#include "includes/sfx.nvgt"         // polyphonic sound pools + synthesized tones
+#include "includes/patterns.nvgt"    // grid DSL + cue/pattern library + RHRE data.json import
+#include "includes/minigame.nvgt"    // reusable Rhythm-Heaven-style minigame framework
+#include "includes/chart_io.nvgt"    // load chart JSON (incl. tickflow-converted charts)
+#include "includes/rr_format.nvgt"   // load "Rhythm Rage"-style .lvl chart files
+#include "includes/loops.nvgt"       // apply trims / loop points to a live sound

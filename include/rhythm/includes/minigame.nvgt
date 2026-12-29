@@ -1,0 +1,181 @@
+/* rhythm/minigame.nvgt - a reusable Rhythm-Heaven-style minigame framework.
+ *
+ * Wires together the conductor (clock), sequencer (auto-played cues), beatmap
+ * (player input + judgment) and a cue_library (sounds). You author a game by
+ * placing patterns/cues on a timeline; the framework auto-plays the "call" cues,
+ * turns "hit" cues into input notes, plays the hit sound on a good press, and
+ * tracks score / combo / rank. Works with a backing song OR at a fixed tempo
+ * with no song at all (the classic Rhythm-Heaven case).
+ */
+
+#include "patterns.nvgt"
+#include "sequencer.nvgt"
+#include "sfx.nvgt"
+#include "loops.nvgt"
+
+namespace rhythm {
+
+// Fired for every player press/release result (n may be null on a stray input).
+funcdef void mg_judged(note@ n, int judgment, bool is_release);
+// Fired when an auto (call) cue plays.
+funcdef void mg_cued(const string&in cue_id, double scheduled_ms);
+
+class minigame {
+	conductor cond;
+	sequencer seq;
+	beatmap chart;
+	cue_library@ lib;
+	sound@ song;
+
+	bool play_cue_on_hit = true;   // play the input cue's sound on a good press
+	bool guide_enabled = false;    // soft beat pulse
+	poly_sound@ guide;
+	sound@ miss_sound;             // optional played on a miss / stray press
+
+	mg_judged@ on_judged;
+	mg_cued@ on_cued;
+
+	private timer _clock;
+	private bool _use_timer = false;
+
+	minigame() {
+		// route the sequencer's cue events and the beatmap's misses to us
+		@seq.on_event = seq_callback(this._cue_fired);
+		@chart.on_miss = note_event(this._note_missed);
+	}
+
+	void set_library(cue_library@ l) { @lib = l; }
+	void set_tempo(double bpm, double beat_offset_ms = 0.0, int beats_per_bar = 4) {
+		cond.bpm = bpm; cond.beat_offset_ms = beat_offset_ms; cond.beats_per_bar = beats_per_bar;
+	}
+	void set_guide(poly_sound@ g, bool enabled = true) { @guide = g; guide_enabled = enabled; }
+
+	double now_ms() { return cond.song_time_ms(); }
+
+	// --- authoring ---------------------------------------------------------
+	// Place a library pattern at an absolute beat. AUTO cues are scheduled to
+	// play automatically; INPUT cues become notes the player must hit.
+	void place(const string&in patternId, double atBeat, int laneBase = 0) {
+		if (lib is null) return;
+		array<pattern_cue@>@ cs = lib.flatten(patternId, atBeat, 0);
+		for (uint i = 0; i < cs.length(); i++) {
+			pattern_cue@ pc = cs[i];
+			cue_def@ c = lib.get_cue(pc.id);
+			int role = c !is null ? c.role : CUE_AUTO;
+			int lane = laneBase + pc.track;
+			if (role == CUE_INPUT) {
+				note@ n = chart.add_beat(cond, pc.beat, lane);
+				n.tag = pc.id;
+				if (c !is null && c.duration > 0.0 && _is_hold_cue(c)) n.end_ms = cond.time_of_beat(pc.beat + c.duration);
+			} else {
+				seq.at_beat(cond, pc.beat, pc.id);
+			}
+		}
+	}
+
+	// Place a single cue by id at a beat (INPUT -> note, else scheduled).
+	void place_cue(const string&in cueId, double atBeat, int lane = 0) {
+		if (lib is null) return;
+		string id = lib.norm(cueId);
+		cue_def@ c = lib.get_cue(id);
+		if (c !is null && c.role == CUE_INPUT) { note@ n = chart.add_beat(cond, atBeat, lane); n.tag = id; }
+		else seq.at_beat(cond, atBeat, id);
+	}
+
+	// Author a call-and-response from a grid string: the game plays `call_cue` at
+	// each hit during the call, the player answers during the response.
+	void grid_call_response(const string&in grid, int subdivisions, double call_beat, double response_beat, const string&in call_cue, int lane = 0) {
+		array<double>@ offs = parse_grid(grid, subdivisions);
+		for (uint i = 0; i < offs.length(); i++) {
+			seq.at_beat(cond, call_beat + offs[i], call_cue);
+			chart.add_beat(cond, response_beat + offs[i], lane).tag = call_cue;
+		}
+	}
+
+	// Add plain input notes at beat offsets (no auto cue).
+	void add_taps(const array<double>&in beats, double atBeat, int lane = 0, const string&in tag = "") {
+		for (uint i = 0; i < beats.length(); i++) chart.add_beat(cond, atBeat + beats[i], lane).tag = tag;
+	}
+
+	// --- driving -----------------------------------------------------------
+	// Start the game. Pass a backing song, or null to run at a fixed tempo with an
+	// internal clock (the classic Rhythm-Heaven, songless case).
+	void start(sound@ backing = null) {
+		@song = backing;
+		if (backing is null) {
+			cond.use_manual_clock = true; _use_timer = true; cond.manual_time_ms = 0.0; _clock.restart();
+		} else {
+			@cond.song = backing; cond.use_manual_clock = false; _use_timer = false; backing.play();
+		}
+		cond.resync(); seq.rewind();
+	}
+
+	// Call every frame. Advances the clock, fires due cues, auto-misses, pulses.
+	void update() {
+		if (_use_timer) cond.manual_time_ms = double(_clock.elapsed);
+		double now = cond.song_time_ms();
+		seq.update(now);
+		chart.update(now);
+		if (guide_enabled && guide !is null && cond.poll_beats() > 0) guide.play();
+	}
+
+	// Route a player press on `lane`. Returns the judgment; plays the hit cue.
+	int input(int lane = 0) {
+		note@ n; int j = chart.press(cond.song_time_ms(), lane, n);
+		if (j != JUDGE_NONE && n !is null && !n.is_hold) _play_hit(n);
+		else if (j == JUDGE_NONE && miss_sound !is null) { miss_sound.stop(); miss_sound.play(); }
+		if (on_judged !is null) on_judged(n, j, false);
+		return j;
+	}
+	// Route a player release (for hold notes).
+	int input_release(int lane = 0) {
+		note@ n; int j = chart.release(cond.song_time_ms(), lane, n);
+		if (j != JUDGE_NONE && j != JUDGE_MISS && n !is null) _play_hit(n);
+		if (on_judged !is null) on_judged(n, j, true);
+		return j;
+	}
+	// For holds: play the cue when the head is first pressed, then release later.
+	int input_hold_press(int lane = 0) {
+		note@ n; int j = chart.press(cond.song_time_ms(), lane, n);
+		if (j != JUDGE_NONE && n !is null) _play_hit(n);
+		if (on_judged !is null) on_judged(n, j, false);
+		return j;
+	}
+
+	// --- status ------------------------------------------------------------
+	bool get_finished() const property { return seq.finished && chart.finished; }
+	int get_score() const property { return chart.score; }
+	int get_combo() const property { return chart.combo; }
+	double get_accuracy() const property { return chart.accuracy; }
+	string rank() const { return rank_performance(chart); }
+
+	// --- internals ---------------------------------------------------------
+	private bool _is_hold_cue(cue_def@ c) { return false; } // reserved: RHRE cues are taps; override for hold cues
+	private void _play_hit(note@ n) {
+		if (!play_cue_on_hit || lib is null || n.tag == "") return;
+		cue_def@ c = lib.get_cue(n.tag);
+		if (c is null || c.snd is null) return;
+		c.snd.stop();
+		if (c.pan != 0.0) c.snd.pan = c.pan;
+		if (c.pitch != 1.0) c.snd.pitch = c.pitch;
+		c.snd.play();
+	}
+	private void _cue_fired(const string&in id, double ms, dictionary@ data) {
+		if (lib !is null) {
+			cue_def@ c = lib.get_cue(id);
+			if (c !is null && c.snd !is null) {
+				c.snd.stop();
+				if (c.pan != 0.0) c.snd.pan = c.pan;
+				if (c.pitch != 1.0) c.snd.pitch = c.pitch;
+				c.snd.play();
+			}
+		}
+		if (on_cued !is null) on_cued(id, ms);
+	}
+	private void _note_missed(note@ n) {
+		if (miss_sound !is null) { miss_sound.stop(); miss_sound.play(); }
+		if (on_judged !is null) on_judged(n, JUDGE_MISS, false);
+	}
+}
+
+} // namespace rhythm

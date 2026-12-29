@@ -1,0 +1,70 @@
+/* rhythm/sfx.nvgt - audio-feedback helpers for the NVGT rhythm engine.
+ *
+ * Rhythm games fire cues and hit-sounds faster than one `sound` can retrigger
+ * (calling play() again restarts it, cutting the previous note). poly_sound
+ * keeps a small ring of voices and round-robins them so sounds overlap cleanly.
+ * Also here: a synthesized-tone builder so a game needs no external audio files.
+ */
+
+namespace rhythm {
+
+const float SFX_TAU = 6.28318530718;
+
+// Build a decaying-sine tone as mono PCM (default 44100 Hz). Feed to a sound's
+// load_pcm() or to poly_sound.load_tone().
+float[]@ make_tone_pcm(float freq, int ms, float amp = 0.5, float decay = 6.0, int sr = 44100) {
+	int n = sr * ms / 1000; if (n < 1) n = 1;
+	float[] pcm(n);
+	for (int i = 0; i < n; i++) {
+		float t = float(i) / sr;
+		float env = exp(-decay * t);
+		pcm[i] = amp * env * sin(SFX_TAU * freq * t);
+	}
+	return pcm;
+}
+
+// A round-robin bank of identical voices for overlapping playback.
+class poly_sound {
+	sound@[] voices;
+	private uint _next = 0;
+
+	// Load the same file into `count` voices. Returns false if none loaded.
+	bool load(const string&in path, int count = 6) {
+		voices.resize(0);
+		for (int i = 0; i < count; i++) { sound@ s = sound(); if (s.load(path)) voices.insert_last(s); }
+		return voices.length() > 0;
+	}
+	// Load PCM data into `count` voices (for synthesized sounds).
+	bool load_pcm(float[]@ pcm, int sr, int channels, int count = 6) {
+		voices.resize(0);
+		for (int i = 0; i < count; i++) { sound@ s = sound(); if (s.load_pcm(pcm, sr, channels)) voices.insert_last(s); }
+		return voices.length() > 0;
+	}
+	// Load a synthesized tone into `count` voices.
+	bool load_tone(float freq, int ms, float amp = 0.5, int count = 6, float decay = 6.0) {
+		return load_pcm(make_tone_pcm(freq, ms, amp, decay), 44100, 1, count);
+	}
+
+	int get_voice_count() const property { return voices.length(); }
+
+	// Play the next free voice. Optional stereo pan (-1..1) and pitch ratio (1=normal).
+	sound@ play(float pan = 0.0, float pitch = 1.0) {
+		if (voices.length() == 0) return null;
+		sound@ s = voices[_next];
+		_next = (_next + 1) % voices.length();
+		if (pan != 0.0) s.pan = pan;
+		if (pitch != 1.0) s.pitch = pitch;
+		s.stop(); s.play();
+		return s;
+	}
+	void stop_all() { for (uint i = 0; i < voices.length(); i++) voices[i].stop(); }
+}
+
+// Convenience: a ready-to-play polyphonic bank of a synthesized tone.
+poly_sound@ tone_pool(float freq, int ms, float amp = 0.5, int voices = 4, float decay = 6.0) {
+	poly_sound@ p = poly_sound();
+	p.load_tone(freq, ms, amp, voices, decay);
+	return p;
+}
+
+} // namespace rhythm

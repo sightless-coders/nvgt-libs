@@ -1,0 +1,6 @@
+Echo Fixture
+music name=echo volume=-7
+misc reaction=100
+play name=call0 time=1000 alias=a1
+action key=space name=hit time=1500 alias=a2
+! a1,a2 5000

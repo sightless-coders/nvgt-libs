@@ -1,0 +1,9 @@
+{
+  "id": "fixture/",
+  "objects": [
+    {"type": "cue", "id": "*call", "name": "Call"},
+    {"type": "cue", "id": "*hit", "name": "Hit - hit", "duration": 0.5},
+    {"type": "pattern", "id": "*phrase", "name": "Phrase",
+     "cues": [{"id": "*hit", "beat": 0, "track": 0}, {"id": "*hit", "beat": 2, "track": 0}]}
+  ]
+}

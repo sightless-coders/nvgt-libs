@@ -1,0 +1,180 @@
+/* rhythm/conductor.nvgt - real-time musical timing for the NVGT rhythm engine.
+ *
+ * The conductor turns a playing song into a beat clock. It reads the audio
+ * playback cursor (sound.position_in_milliseconds) - the ONLY clock that stays
+ * in sync with what the player hears - and converts it to beats, bars and
+ * phase, plus scheduling helpers and beat-crossing detection.
+ *
+ * The metronome is a stand-alone (no song required) tick generator driven by a
+ * drift-free wall clock, for menus / practice / countoffs.
+ */
+
+namespace rhythm {
+
+funcdef void tick_handler(int tick_index, bool is_downbeat);
+
+// ---------------------------------------------------------------------------
+// conductor: song position -> beats
+// ---------------------------------------------------------------------------
+class conductor {
+	sound@ song;
+	double bpm = 120.0;
+	double beat_offset_ms = 0.0; // time of beat 0 (the first downbeat)
+	int beats_per_bar = 4;
+
+	// Calibration. `offset_ms` shifts the whole chart in time: POSITIVE plays the
+	// chart LATER relative to the song (use it when cues feel early), negative
+	// earlier. `latency_ms` is a separate audio-output-latency allowance and also
+	// delays the chart when positive. Tune offset_ms live and save the value.
+	double offset_ms = 0.0;
+	double latency_ms = 0.0;
+
+	// Songless mode: for fixed-tempo games with no backing track, drive beat math
+	// from an external clock. Set use_manual_clock=true and feed manual_time_ms
+	// each frame (e.g. from a timer). minigame does this automatically.
+	bool use_manual_clock = false;
+	double manual_time_ms = 0.0;
+
+	private double _last_beat = 0.0;   // beat-crossing tracker
+	private bool _beat_init = false;
+	private double _last_tick = 0.0;   // subdivision-crossing tracker
+	private bool _tick_init = false;
+
+	conductor() {}
+	conductor(sound@ s, double bpm, double beat_offset_ms = 0.0, int beats_per_bar = 4) {
+		@this.song = s; this.bpm = bpm; this.beat_offset_ms = beat_offset_ms; this.beats_per_bar = beats_per_bar;
+	}
+
+	// Configure directly from an analysis result (see analysis.nvgt).
+	void apply_bpm(double detected_bpm, double detected_offset_ms) {
+		bpm = detected_bpm; beat_offset_ms = detected_offset_ms;
+	}
+
+	double beat_ms() const { return 60000.0 / bpm; }
+
+	// Corrected chart time (ms) that all beat/note math is derived from. Positive
+	// offset_ms / latency_ms make it lag the song, so the chart plays later.
+	double song_time_ms() const {
+		double raw = use_manual_clock ? manual_time_ms : (song !is null ? double(song.position_in_milliseconds) : 0.0);
+		return raw - offset_ms - latency_ms;
+	}
+
+	bool get_playing() const property { return use_manual_clock || (song !is null && song.playing); }
+
+	// --- position in musical units ----------------------------------------
+	double beat() const { return (song_time_ms() - beat_offset_ms) / beat_ms(); }
+	int beat_index() const { return int(floor(beat())); }
+	double beat_phase() const { double b = beat(); return b - floor(b); } // 0..1 within the beat
+	double bar() const { return beat() / beats_per_bar; }
+	int bar_index() const { return int(floor(bar())); }
+	int beat_in_bar() const { int r = beat_index() % beats_per_bar; return r < 0 ? r + beats_per_bar : r; }
+	bool is_downbeat() const { return beat_in_bar() == 0; }
+
+	// --- conversions / scheduling -----------------------------------------
+	double beats_to_ms(double beats) const { return beats * beat_ms(); }
+	double ms_to_beats(double ms) const { return ms / beat_ms(); }
+	double time_of_beat(double beat) const { return beat_offset_ms + beat * beat_ms(); }
+	// Signed ms until (or since, if negative) a given absolute beat number.
+	double time_until_beat(double beat) const { return time_of_beat(beat) - song_time_ms(); }
+
+	// --- bars / time signature (beats_per_bar = the time-sig numerator, e.g. 3
+	//     for 3/4). Bars and beats are 0-based: bar 0 beat 0 is the first downbeat
+	//     at beat_offset_ms. `time_of_bar(1)` is the 2nd bar. -------------------
+	double ms_per_bar() const { return beats_per_bar * beat_ms(); }
+	double beats_to_bars(double beats) const { return beats / beats_per_bar; }
+	double bars_to_beats(double bars) const { return bars * beats_per_bar; }
+	double bars_to_ms(double bars) const { return bars * ms_per_bar(); }
+	double ms_to_bars(double ms) const { return ms / ms_per_bar(); }
+	double time_of_bar(double bar) const { return time_of_beat(bar * beats_per_bar); }
+	// Absolute time of a bar + beat-within-bar (e.g. bar 4 beat 0 = start of bar 5).
+	double time_of_bar_beat(double bar, double beat_in_bar = 0.0) const { return time_of_beat(bar * beats_per_bar + beat_in_bar); }
+	double time_until_bar(double bar) const { return time_of_bar(bar) - song_time_ms(); }
+	// Current beat within the bar as a fraction (0 .. beats_per_bar).
+	double beat_in_bar_f() const { double b = beat(); double bars = floor(b / beats_per_bar); return b - bars * beats_per_bar; }
+
+	// Set the whole musical grid at once: tempo, the first-downbeat offset (ms),
+	// and the time-signature numerator.
+	void set_grid(double bpm, double downbeat_ms, int beats_per_bar) {
+		this.bpm = bpm; this.beat_offset_ms = downbeat_ms; this.beats_per_bar = beats_per_bar;
+	}
+	// The next whole beat at or after the current position.
+	int next_beat_index() const { double b = beat(); double f = floor(b); return int(b > f ? f + 1 : f); }
+
+	// --- beat / subdivision crossing detection ----------------------------
+	// Call once per frame. Returns how many whole beats elapsed since the last
+	// call (usually 0 or 1). Great for driving a metronome click or visuals.
+	int poll_beats() {
+		double b = beat();
+		if (!_beat_init) { _last_beat = floor(b); _beat_init = true; return 0; }
+		int crossed = 0;
+		while (_last_beat + 1.0 <= b) { _last_beat += 1.0; crossed++; }
+		return crossed;
+	}
+	// The beat index of the most recent crossing (valid after poll_beats()>0).
+	int last_crossed_beat() const { return int(_last_beat); }
+
+	// As poll_beats(), but at `subdivisions` ticks per beat (e.g. 2 = eighths,
+	// 4 = sixteenths). Returns number of ticks crossed since last call.
+	int poll_subdivisions(int subdivisions) {
+		double t = beat() * subdivisions;
+		if (!_tick_init) { _last_tick = floor(t); _tick_init = true; return 0; }
+		int crossed = 0;
+		while (_last_tick + 1.0 <= t) { _last_tick += 1.0; crossed++; }
+		return crossed;
+	}
+	int last_crossed_tick() const { return int(_last_tick); }
+
+	// Reset crossing trackers (call after seeking / restarting the song).
+	void resync() { _beat_init = false; _tick_init = false; }
+}
+
+// ---------------------------------------------------------------------------
+// metronome: stand-alone, drift-free tick generator (no song needed)
+// ---------------------------------------------------------------------------
+class metronome {
+	double bpm = 120.0;
+	int ticks_per_beat = 1;   // 1=quarter clicks, 2=eighths, 4=sixteenths...
+	int beats_per_bar = 4;
+
+	sound@ click_strong;      // played on downbeats (optional)
+	sound@ click_weak;        // played on other ticks (optional)
+	tick_handler@ on_tick;    // optional callback
+
+	private timer _clock;
+	private bool _running = false;
+	private int _next = 0;     // index of the next tick to emit
+
+	double tick_ms() const { return 60000.0 / bpm / ticks_per_beat; }
+	bool get_running() const property { return _running; }
+	int get_tick_index() const property { return _next - 1; } // last emitted
+
+	void start() { _clock.restart(); _running = true; _next = 0; }
+	void stop() { _running = false; }
+	void pause() { if (_running) _clock.pause(); }
+	void resume() { if (_running) _clock.resume(); }
+
+	// Call every frame. Emits any ticks now due (drift-free: tick i is anchored
+	// to i*tick_ms from start, so slow frames never accumulate error). Fires the
+	// callback and plays the click sound for each. Returns ticks emitted.
+	int update() {
+		if (!_running) return 0;
+		double now = double(_clock.elapsed);
+		int emitted = 0;
+		while (double(_next) * tick_ms() <= now) {
+			bool downbeat = (_next % ticks_per_beat) == 0 && ((_next / ticks_per_beat) % beats_per_bar) == 0;
+			bool beat_start = (_next % ticks_per_beat) == 0;
+			_play(downbeat, beat_start);
+			if (on_tick !is null) on_tick(_next, downbeat);
+			_next++; emitted++;
+		}
+		return emitted;
+	}
+
+	private void _play(bool downbeat, bool beat_start) {
+		if (downbeat && click_strong !is null) { click_strong.stop(); click_strong.play(); }
+		else if (click_weak !is null) { click_weak.stop(); click_weak.play(); }
+		else if (click_strong !is null) { click_strong.stop(); click_strong.play(); }
+	}
+}
+
+} // namespace rhythm

@@ -1,0 +1,180 @@
+/* rhythm/patterns.nvgt - pattern authoring for the NVGT rhythm engine.
+ *
+ * Two ways to author rhythms:
+ *   1. parse_grid("x . x x . . x .") - a quick text grid of hits/rests.
+ *   2. A cue_library of cues + patterns, optionally imported from an RHRE
+ *      database data.json (github.com/chrislo27/RHRE-database). RHRE describes a
+ *      Rhythm-Heaven game as "cues" (sounds with a beat-duration) and "patterns"
+ *      (sequences of cues at beat offsets, on tracks/lanes, nestable).
+ *
+ * This file is pure data/model; minigame.nvgt turns it into playable gameplay.
+ */
+
+#include "chart.nvgt" // for conductor (used by callers) + shared namespace
+
+namespace rhythm {
+
+// --- quick grid DSL --------------------------------------------------------
+// Parse a grid string into beat offsets. Each non-space character is one cell of
+// 1/subdivisions of a beat: '.' and '-' are rests, '|' and spaces are ignored
+// separators, anything else is a hit. e.g. parse_grid("x.x.x.x.") @ subdiv 2 ->
+// {0,1,2,3}; parse_grid("x..x..x.") -> {0,1.5,3}.
+array<double>@ parse_grid(const string&in grid, int subdivisions = 2) {
+	array<double> beats;
+	int col = 0;
+	for (uint i = 0; i < grid.length(); i++) {
+		string ch = grid[i];
+		if (ch == " " || ch == "|") continue;      // visual separators, no cell
+		if (ch != "." && ch != "-") beats.insert_last(double(col) / subdivisions);
+		col++;
+	}
+	return beats;
+}
+
+// --- RHRE-style data model -------------------------------------------------
+enum cue_role { CUE_AUTO = 0, CUE_INPUT = 1 } // AUTO = game plays it; INPUT = player must hit
+
+class pattern_cue {
+	string id;        // a cue id, or another pattern id (nested)
+	double beat = 0.0;
+	int track = 0;    // lane / voice layer
+	pattern_cue() {}
+	pattern_cue(const string&in id, double beat, int track = 0) { this.id = id; this.beat = beat; this.track = track; }
+}
+
+class pattern_def {
+	string id;
+	string name;
+	array<pattern_cue@> cues;
+}
+
+class cue_def {
+	string id;
+	string name;
+	double duration = 1.0; // beats
+	int role = CUE_AUTO;
+	sound@ snd;            // sound to play (assign your own, or a synth tone)
+	float pan = 0.0;
+	float pitch = 1.0;
+	cue_def() {}
+	cue_def(const string&in id, double duration = 1.0, int role = CUE_AUTO) { this.id = id; this.duration = duration; this.role = role; }
+}
+
+class cue_library {
+	dictionary cues;      // id -> cue_def@
+	dictionary patterns;  // id -> pattern_def@
+	string game_id;       // used to expand the RHRE "*" namespace prefix
+
+	// --- registration ---
+	void add_cue(cue_def@ c) { if (c !is null) cues.set(c.id, @c); }
+	void add_pattern(pattern_def@ p) { if (p !is null) patterns.set(p.id, @p); }
+	bool has_cue(const string&in id) const { return cues.exists(id); }
+	bool has_pattern(const string&in id) const { return patterns.exists(id); }
+	cue_def@ get_cue(const string&in id) { cue_def@ c; if (cues.get(id, @c)) return c; return null; }
+	pattern_def@ get_pattern(const string&in id) { pattern_def@ p; if (patterns.get(id, @p)) return p; return null; }
+	string[]@ cue_ids() { return cues.get_keys(); }
+	string[]@ pattern_ids() { return patterns.get_keys(); }
+
+	// Load one sound per cue from `folder`, named <last segment of the cue id> +
+	// ext (e.g. cue "game/potHit" -> folder/potHit.ogg). This is exactly how an
+	// RHRE game folder stores its ripped cue audio. Returns how many loaded.
+	int load_sounds_from_folder(const string&in folder, const string&in ext = ".ogg") {
+		string dir = folder;
+		if (dir.length() > 0) { string last = dir[dir.length()-1]; if (last != "/" && last != "\\") dir += "/"; }
+		string[]@ ids = cue_ids();
+		int loaded = 0;
+		for (uint i = 0; i < ids.length(); i++) {
+			cue_def@ c = get_cue(ids[i]);
+			if (c is null) continue;
+			string base = ids[i];
+			int slash = base.find_last("/");
+			if (slash >= 0) base = base.substr(slash + 1);
+			sound@ s = sound();
+			if (s.load(dir + base + ext)) { @c.snd = s; loaded++; }
+		}
+		return loaded;
+	}
+
+	void set_role(const string&in id, int role) { cue_def@ c = get_cue(norm(id)); if (c !is null) c.role = role; }
+	void set_cue_sound(const string&in id, sound@ snd, float pan = 0.0, float pitch = 1.0) {
+		cue_def@ c = get_cue(norm(id)); if (c !is null) { @c.snd = snd; c.pan = pan; c.pitch = pitch; }
+	}
+
+	// Expand an RHRE id: a leading '*' is this game's namespace.
+	string norm(const string&in id) const {
+		if (id.length() > 0 && id[0] == "*") return game_id + id.substr(1);
+		return id;
+	}
+
+	// Flatten a pattern (recursively expanding nested pattern refs) into absolute
+	// cues, offset by baseBeat / baseTrack. Non-pattern ids are treated as leaf cues.
+	array<pattern_cue@>@ flatten(const string&in patternId, double baseBeat = 0.0, int baseTrack = 0) {
+		array<pattern_cue@> dst;
+		_flatten(norm(patternId), baseBeat, baseTrack, dst, 0);
+		return dst;
+	}
+	private void _flatten(const string&in id, double baseBeat, int baseTrack, array<pattern_cue@>@ dst, int depth) {
+		if (depth > 32) return; // cycle guard
+		pattern_def@ p = get_pattern(id);
+		if (p is null) { pattern_cue c(id, baseBeat, baseTrack); dst.insert_last(@c); return; }
+		for (uint i = 0; i < p.cues.length(); i++) {
+			pattern_cue@ pc = p.cues[i];
+			_flatten(norm(pc.id), baseBeat + pc.beat, baseTrack + pc.track, dst, depth + 1);
+		}
+	}
+
+	// --- RHRE data.json import ---
+	// Loads cues + patterns from an RHRE database data.json. Cue roles are guessed
+	// (ids/names indicating a "hit" become INPUT); override with set_role().
+	bool load_rhre_json(const string&in path) {
+		file f;
+		if (!f.open(path, "rb")) return false;
+		json_object@ root = parse_json(f);
+		f.close();
+		if (root is null) return false;
+		if (root.exists("id")) { string gid = root["id"]; game_id = gid; }
+		json_array@ objs = root.get_array("objects");
+		if (objs is null) return false;
+		for (uint i = 0; i < objs.length(); i++) {
+			json_object@ o = objs.get_object(i);
+			if (o is null) continue;
+			string type = o.exists("type") ? string(o["type"]) : "";
+			if (type == "cue") {
+				cue_def@ c = cue_def();
+				string cid = o["id"]; c.id = norm(cid);
+				if (o.exists("name")) { string nm = o["name"]; c.name = nm; }
+				if (o.exists("duration")) { double d = o["duration"]; c.duration = d; }
+				c.role = _guess_role(c.id, c.name);
+				add_cue(c);
+			} else if (type == "pattern") {
+				pattern_def@ p = pattern_def();
+				string pid = o["id"]; p.id = norm(pid);
+				if (o.exists("name")) { string nm = o["name"]; p.name = nm; }
+				json_array@ cs = o.get_array("cues");
+				if (cs !is null) {
+					for (uint j = 0; j < cs.length(); j++) {
+						json_object@ pc = cs.get_object(j);
+						if (pc is null) continue;
+						pattern_cue@ e = pattern_cue();
+						string eid = pc["id"]; e.id = norm(eid);
+						double bt = pc["beat"]; e.beat = bt;
+						if (pc.exists("track")) { double tr = pc["track"]; e.track = int(tr); }
+						p.cues.insert_last(@e);
+					}
+				}
+				add_pattern(p);
+			}
+		}
+		return true;
+	}
+
+	// Heuristic: a cue is an INPUT target if its id/name marks it as a "hit".
+	private int _guess_role(const string&in id, const string&in name) {
+		if (id.find("Hit") >= 0) return CUE_INPUT;
+		string ln = name;
+		if (ln.find("- hit") >= 0 || ln.find("- break") >= 0) return CUE_INPUT;
+		return CUE_AUTO;
+	}
+}
+
+} // namespace rhythm

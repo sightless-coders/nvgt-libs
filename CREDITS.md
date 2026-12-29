@@ -9,6 +9,8 @@
   routine.
 - **Sun Microsystems** - the Java `Line2D` distance maths that `linedist.py` carries,
   through the same chain.
+- **Soham Mondal** (sightless-coders) - author of the `rhythm` engine in `include/rhythm/` and of
+  the echo example built on it.
 - **Sam Tupy** - author of NVGT and of the `nvgt_midi` plugin in `plugin/nvgt_midi`. The plugin,
   its DLL and its licence are his, kept intact here.
 - **S. Christian Collins** - author of GeneralUser GS, the General MIDI soundfont the MIDI demo

@@ -1,0 +1,65 @@
+/* rhythm/chart_io.nvgt - load chart JSON into a minigame.
+ *
+ * Chart format (also produced by tools/tickflow_to_chart.py):
+ *   {
+ *     "bpm": 120,
+ *     "ticks_per_beat": 48,
+ *     "events": [
+ *       {"beat": 1.0, "cue": "0x10", "input": false, "lane": 0},
+ *       {"beat": 2.0, "cue": "0x20", "input": true,  "lane": 0}
+ *     ]
+ *   }
+ * INPUT events become notes the player must hit (tagged with the cue id so the
+ * minigame plays that cue's sound on a good press); the rest are auto-played
+ * cues on the sequencer. Assign sounds to cue ids via the minigame's cue_library
+ * (set_cue_sound) so a loaded chart actually makes noise.
+ */
+
+#include "minigame.nvgt"
+
+namespace rhythm {
+
+class chart_meta {
+	double bpm = 0.0;
+	int ticks_per_beat = 48;
+	int event_count = 0;
+	int input_count = 0;
+	bool ok = false;
+}
+
+// Load a chart JSON file into a minigame. If set_tempo and the file has a bpm,
+// the minigame's tempo is set from it. Returns metadata (ok=false on failure).
+chart_meta load_chart(minigame@ mg, const string&in path, bool set_tempo = true) {
+	chart_meta m;
+	if (mg is null) return m;
+	file f;
+	if (!f.open(path, "rb")) return m;
+	json_object@ root = parse_json(f);
+	f.close();
+	if (root is null) return m;
+	if (root.exists("bpm")) { double b = root["bpm"]; m.bpm = b; if (set_tempo && b > 0.0) mg.cond.bpm = b; }
+	if (root.exists("ticks_per_beat")) { double t = root["ticks_per_beat"]; m.ticks_per_beat = int(t); }
+	json_array@ ev = root.get_array("events");
+	if (ev is null) return m;
+	for (uint i = 0; i < ev.length(); i++) {
+		json_object@ e = ev.get_object(i);
+		if (e is null) continue;
+		double beat = e["beat"];
+		string cue = e.exists("cue") ? string(e["cue"]) : "";
+		bool input = false; if (e.exists("input")) { bool bb = e["input"]; input = bb; }
+		int lane = 0; if (e.exists("lane")) { double l = e["lane"]; lane = int(l); }
+		bool hold = false; if (e.exists("hold")) { bool hb = e["hold"]; hold = hb; }
+		double endb = beat; if (e.exists("end")) { double eb = e["end"]; endb = eb; }
+		if (input) {
+			if (hold && endb > beat) mg.chart.add_hold_beats(mg.cond, beat, endb, lane).tag = cue;
+			else mg.chart.add_beat(mg.cond, beat, lane).tag = cue;
+			m.input_count++;
+		}
+		else mg.seq.at_beat(mg.cond, beat, cue);
+	}
+	m.event_count = ev.length();
+	m.ok = true;
+	return m;
+}
+
+} // namespace rhythm

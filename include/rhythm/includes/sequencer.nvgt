@@ -1,0 +1,98 @@
+/* rhythm/sequencer.nvgt - beat-scheduled events for the NVGT rhythm engine.
+ *
+ * A sequencer fires callbacks at scheduled times (ms or beats) as the song
+ * advances - this is how you author Rhythm-Heaven-style minigames: schedule the
+ * audio cues ("and", "one", a voice clip, a click) on the beat, and matching
+ * notes for the player to answer. Time is supplied to update() each frame
+ * (usually conductor.song_time_ms()), so it stays locked to the audio clock.
+ */
+
+#include "chart.nvgt"   // conductor + beatmap (for call_and_response)
+
+namespace rhythm {
+
+funcdef void seq_callback(const string&in id, double scheduled_ms, dictionary@ data);
+
+class seq_event {
+	double time_ms = 0.0;
+	string id;
+	dictionary@ data;
+	seq_event() {}
+	seq_event(double time_ms, const string&in id, dictionary@ data) { this.time_ms = time_ms; this.id = id; @this.data = data; }
+}
+
+class sequencer {
+	seq_event@[] events;
+	seq_callback@ on_event;      // fired for every due event
+
+	private uint _next = 0;
+	private bool _sorted = true;
+
+	// --- authoring ---------------------------------------------------------
+	void at(double time_ms, const string&in id, dictionary@ data = null) {
+		seq_event e(time_ms, id, data);
+		events.insert_last(e);
+		if (events.length() > 1 && events[events.length()-2].time_ms > time_ms) _sorted = false;
+	}
+	void at_beat(conductor@ c, double beat, const string&in id, dictionary@ data = null) {
+		at(c.time_of_beat(beat), id, data);
+	}
+
+	void sort() {
+		for (uint i = 1; i < events.length(); i++) {
+			seq_event@ key = events[i]; int j = int(i) - 1;
+			while (j >= 0 && events[j].time_ms > key.time_ms) { @events[j+1] = @events[j]; j--; }
+			@events[j+1] = @key;
+		}
+		_sorted = true;
+	}
+
+	// Rewind to the start (does not clear events). Call after seeking/restarting.
+	void rewind() { _next = 0; }
+	void clear() { events.resize(0); _next = 0; _sorted = true; }
+
+	bool get_finished() const property { return _next >= events.length(); }
+	int get_pending() const property { return int(events.length()) - int(_next); }
+
+	// --- playback ----------------------------------------------------------
+	// Fire every event whose time has arrived (<= now_ms) since the last call, in
+	// order. Returns how many fired. Call once per frame with the song clock.
+	int update(double now_ms) {
+		if (!_sorted) sort();
+		int fired = 0;
+		while (_next < events.length() && events[_next].time_ms <= now_ms) {
+			seq_event@ e = events[_next];
+			_next++;
+			if (on_event !is null) on_event(e.id, e.time_ms, e.data);
+			fired++;
+		}
+		return fired;
+	}
+}
+
+// --- authoring helpers -----------------------------------------------------
+
+// Schedule a count-in of `beats` cue events (id `id`, with data "n" = 1..beats)
+// ending just before `before_beat`. e.g. count_in(seq, c, 4, 0) fires on beats
+// -4..-1 so the player hears "1 2 3 4" leading into beat 0.
+void count_in(sequencer@ seq, conductor@ c, int beats, double before_beat = 0.0, const string&in id = "count") {
+	for (int i = 0; i < beats; i++) {
+		dictionary d; d.set("n", i + 1);
+		seq.at_beat(c, before_beat - beats + i, id, d);
+	}
+}
+
+// Call-and-response: play a cue (id `cue_id`) at each offset of a phrase during
+// the "call" bar, and add a matching note for the player during the "response"
+// bar. `offsets` are beat positions within the phrase (e.g. {0,1,2,3} or
+// {0,0.5,1,1.5}). This is the core Rhythm-Heaven authoring primitive.
+void call_and_response(sequencer@ seq, beatmap@ chart, conductor@ c,
+                       const double[]&in offsets, double call_beat, double response_beat,
+                       const string&in cue_id, int lane = 0) {
+	for (uint i = 0; i < offsets.length(); i++) {
+		seq.at_beat(c, call_beat + offsets[i], cue_id);
+		chart.add_beat(c, response_beat + offsets[i], lane);
+	}
+}
+
+} // namespace rhythm

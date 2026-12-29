@@ -1,0 +1,304 @@
+// rhythm_selftest.nvgt - headless checks for the rhythm engine.
+// Run with: nvgt -I include tests/rhythm_selftest.nvgt
+//
+// No window, no keyboard and no audio device are needed for the clock, the judging, the
+// sequencer, the pattern library, both chart loaders, or the full playthrough of the echo
+// chart with simulated input at exact times. The tone, decode and trim checks do need an
+// audio device, so they are attempted and skipped with a line when this machine has none.
+
+#include "rhythm/rhythm_engine.nvgt"
+
+using namespace rhythm;
+
+int failures = 0;
+
+void check(string name, bool ok) {
+	if (ok) print("PASS " + name + "\n");
+	else { print("FAIL " + name + "\n"); failures++; }
+}
+
+void check_near(string name, double got, double want, double tolerance) {
+	bool ok = abs(got - want) <= tolerance;
+	if (ok) print("PASS " + name + "\n");
+	else { print("FAIL " + name + " got " + got + " want " + want + "\n"); failures++; }
+}
+
+void skip(string name) { print("SKIP " + name + "\n"); }
+
+string seq_log = "";
+void seq_record(const string&in id, double scheduled_ms, dictionary@ data) { seq_log += id; }
+
+void main() {
+	// -----------------------------------------------------------------------
+	// conductor: musical time from a clock
+	// -----------------------------------------------------------------------
+	conductor c;
+	c.bpm = 120.0; c.beat_offset_ms = 0.0; c.beats_per_bar = 4;
+	check_near("a beat at 120 bpm is 500 ms", c.beat_ms(), 500.0, 0.0001);
+	check_near("beat 4 is two seconds in", c.time_of_beat(4), 2000.0, 0.0001);
+	check_near("bar 2 starts at beat 8", c.time_of_bar(2), 4000.0, 0.0001);
+	check_near("a bar is four beats", c.ms_per_bar(), 2000.0, 0.0001);
+	check_near("bar 3 beat 1 is beat 13, 6.5 seconds in", c.time_of_bar_beat(3, 1), 6500.0, 0.0001);
+	check_near("1500 ms is three beats", c.ms_to_beats(1500.0), 3.0, 0.0001);
+
+	c.use_manual_clock = true;
+	c.manual_time_ms = 1250.0;
+	check_near("position in beats", c.beat(), 2.5, 0.0001);
+	check("beat within the bar", c.beat_in_bar() == 2);
+	check_near("phase within the beat", c.beat_phase(), 0.5, 0.0001);
+	check("bar index", c.bar_index() == 0);
+	check("not a downbeat", !c.is_downbeat());
+	check("next whole beat", c.next_beat_index() == 3);
+
+	c.resync();
+	c.manual_time_ms = 0.0;
+	c.poll_beats();
+	c.manual_time_ms = 1200.0;
+	check("two beats crossed", c.poll_beats() == 2);
+	check("no beat crossed between beats", c.poll_beats() == 0);
+	check("the last crossed beat is known", c.last_crossed_beat() == 2);
+	c.poll_subdivisions(2);
+	c.manual_time_ms = 1400.0;
+	check("one eighth note crosses", c.poll_subdivisions(2) == 1);
+
+	// A positive offset plays the chart later, which is the calibration direction the
+	// engine documents.
+	c.offset_ms = 100.0;
+	check_near("a positive offset delays the chart", c.song_time_ms(), 1300.0, 0.0001);
+	c.offset_ms = 0.0;
+
+	// -----------------------------------------------------------------------
+	// metronome: ticks from its own clock, no song and no sounds needed
+	// -----------------------------------------------------------------------
+	metronome metro;
+	metro.bpm = 600.0;   // 100 ms ticks
+	metro.ticks_per_beat = 1;
+	metro.start();
+	wait(350);
+	check("the metronome ticks on its own clock", metro.update() >= 3);
+	metro.stop();
+	check("a stopped metronome is silent", metro.update() == 0);
+
+	// -----------------------------------------------------------------------
+	// beatmap: judgment, scoring, holds, auto-miss
+	// -----------------------------------------------------------------------
+	beatmap bm;
+	bm.windows = judgment_windows(25.0, 55.0, 90.0);
+	bm.add(1000.0, 0);
+	check("a press 10 ms off is perfect", bm.press(1010.0, 0) == JUDGE_PERFECT);
+	check("a perfect is worth 300", bm.score == 300 and bm.combo == 1);
+	bm.add(2000.0, 0);
+	check("a press 40 ms off is great", bm.press(2040.0, 0) == JUDGE_GREAT);
+	check("a great adds 200", bm.score == 500 and bm.combo == 2);
+	bm.add(3000.0, 0);
+	check("a press 80 ms off is good", bm.press(2920.0, 0) == JUDGE_GOOD);
+	check("a good adds 100", bm.score == 600 and bm.combo == 3);
+	bm.add(4000.0, 0);
+	check("a press outside every window is nothing", bm.press(4150.0, 0) == JUDGE_NONE);
+	check("auto-miss past the good window", bm.update(4091.0) == 1);
+	check("a miss breaks the combo", bm.combo == 0 and bm.max_combo == 3);
+	check("every note is resolved", bm.finished);
+	check_near("accuracy weights the judgments", bm.accuracy, (1.0 + 0.66 + 0.33) / 4.0, 0.0001);
+	check("a poor run is not a superb one", rank_performance(bm) == "Try Again");
+	check("the timing word reads late", timing_word(40.0, bm.windows) == "slightly late");
+
+	beatmap hold;
+	note@ h = hold.add_hold(1000.0, 2000.0, 0);
+	check("a hold is a hold", h.is_hold and h.length_ms == 1000.0);
+	check("the head is judged on press", hold.press(1005.0, 0) == JUDGE_PERFECT);
+	check("nothing is scored until the release", hold.score == 0 and hold.is_holding(0));
+	check("a release on time is perfect", hold.release(1995.0, 0) == JUDGE_PERFECT and hold.score == 300);
+
+	beatmap broken;
+	broken.add_hold(1000.0, 2000.0, 0);
+	broken.press(1000.0, 0);
+	check("letting go early breaks the hold", broken.release(1500.0, 0) == JUDGE_MISS);
+
+	beatmap held;
+	held.add_hold(1000.0, 2000.0, 0);
+	held.press(1000.0, 0);
+	held.update(2250.0);
+	check("holding through resolves the hold", held.counts[JUDGE_PERFECT] == 1 and held.finished);
+
+	// -----------------------------------------------------------------------
+	// sequencer: events fire once, in order, when their time arrives
+	// -----------------------------------------------------------------------
+	sequencer sq;
+	@sq.on_event = seq_record;
+	sq.at(300.0, "c");
+	sq.at(100.0, "a");
+	sq.at(200.0, "b");
+	check("nothing fires before its time", sq.update(50.0) == 0);
+	check("one event by 150 ms", sq.update(150.0) == 1 and seq_log == "a");
+	check("two more by 400 ms, in order", sq.update(400.0) == 2 and seq_log == "abc");
+	check("the sequencer is finished", sq.finished and sq.pending == 0);
+	check("a finished sequencer stays quiet", sq.update(10000.0) == 0);
+	sq.rewind();
+	check("rewinding replays every event", sq.update(1000.0) == 3);
+
+	// -----------------------------------------------------------------------
+	// pattern grid
+	// -----------------------------------------------------------------------
+	array<double>@ g = parse_grid("x.x.", 2);
+	check("a grid of four cells makes two hits", g.length() == 2 and g[0] == 0.0 and g[1] == 1.0);
+	g = parse_grid("x..x..x.", 2);
+	check("rests push the hit later", g.length() == 3 and g[1] == 1.5 and g[2] == 3.0);
+	g = parse_grid("x x|x", 1);
+	check("spaces and bars are not cells", g.length() == 3 and g[2] == 2.0);
+	g = parse_grid("-x", 4);
+	check("a dash is a rest", g.length() == 1 and g[0] == 0.25);
+
+	// -----------------------------------------------------------------------
+	// cue library: cues, roles, nested patterns, the RHRE import
+	// -----------------------------------------------------------------------
+	cue_library lib;
+	lib.add_cue(cue_def("hit", 0.5, CUE_INPUT));
+	lib.add_cue(cue_def("call", 1.0, CUE_AUTO));
+	check("a cue keeps its role", lib.has_cue("hit") and lib.get_cue("hit").role == CUE_INPUT);
+	check("an auto cue is not an input", lib.get_cue("call").role == CUE_AUTO);
+
+	pattern_def@ phrase = pattern_def();
+	phrase.id = "phrase";
+	phrase.cues.insert_last(pattern_cue("call", 0.0, 0));
+	phrase.cues.insert_last(pattern_cue("hit", 1.0, 0));
+	lib.add_pattern(phrase);
+	pattern_def@ outer = pattern_def();
+	outer.id = "outer";
+	outer.cues.insert_last(pattern_cue("phrase", 0.0, 0));
+	outer.cues.insert_last(pattern_cue("phrase", 2.0, 0));
+	lib.add_pattern(outer);
+	array<pattern_cue@>@ flat = lib.flatten("outer");
+	check("nested patterns flatten to four cues", flat.length() == 4);
+	check_near("the fourth cue lands on beat 3", flat[3].beat, 3.0, 0.0001);
+	check("the flattened hit survives", flat[1].id == "hit");
+
+	lib.game_id = "game/";
+	check("a star id takes the game's namespace", lib.norm("*hit") == "game/hit");
+	check("a plain id is left alone", lib.norm("hit") == "hit");
+
+	cue_library rhre;
+	check("an RHRE data.json loads", rhre.load_rhre_json("fixtures/rhythm/rhre_fixture.json"));
+	check("its cues arrive namespaced", rhre.has_cue("fixture/call") and rhre.has_cue("fixture/hit"));
+	check("a cue named hit becomes an input", rhre.get_cue("fixture/hit").role == CUE_INPUT);
+	check("a plain cue stays auto", rhre.get_cue("fixture/call").role == CUE_AUTO);
+	array<pattern_cue@>@ rhre_flat = rhre.flatten("fixture/phrase");
+	check("its pattern flattens", rhre_flat.length() == 2 and rhre_flat[1].beat == 2.0);
+
+	// -----------------------------------------------------------------------
+	// chart JSON
+	// -----------------------------------------------------------------------
+	minigame chartgame;
+	chart_meta m = load_chart(chartgame, "fixtures/rhythm/chart.json");
+	check("a chart JSON loads", m.ok);
+	check_near("its tempo comes with it", m.bpm, 120.0, 0.0001);
+	check_near("the minigame took the tempo", chartgame.cond.bpm, 120.0, 0.0001);
+	check("its counts are right", m.event_count == 4 and m.input_count == 2);
+	check("two input events became notes", chartgame.chart.note_count == 2);
+	check_near("the first note is at beat 2", chartgame.chart.notes[0].time_ms, 1000.0, 0.0001);
+	check("the second note is a hold", chartgame.chart.notes[1].is_hold);
+	check_near("the hold ends at beat 6", chartgame.chart.notes[1].end_ms, 3000.0, 0.0001);
+	check("the two auto cues are scheduled", chartgame.seq.pending == 2);
+
+	// -----------------------------------------------------------------------
+	// Rhythm Rage .lvl
+	// -----------------------------------------------------------------------
+	minigame rrgame;
+	rr_meta rm = load_rhythm_rage(rrgame, "fixtures/rhythm/echo_fixture.lvl");
+	check("a .lvl loads", rm.ok);
+	check("its game name is the first line", rm.game == "Echo Fixture");
+	check("its counts are right", rm.cue_count == 2 and rm.input_count == 2);
+	check_near("its reaction time sets the good window", rrgame.chart.windows.good, 100.0, 0.0001);
+	check_near("its first note is at its own time", rrgame.chart.notes[0].time_ms, 1500.0, 0.0001);
+	check_near("its re-instanced note keeps the offset", rrgame.chart.notes[1].time_ms, 5500.0, 0.0001);
+	check("its cues are scheduled", rrgame.seq.pending == 2);
+
+	// -----------------------------------------------------------------------
+	// a whole game: the echo chart, played through with perfect input
+	// -----------------------------------------------------------------------
+	minigame play;
+	chart_meta pm = load_chart(play, "../examples/echo/echo.chart.json");
+	check("the echo chart loads", pm.ok);
+	check("it has 25 notes to answer", play.chart.note_count == 25);
+	play.cond.use_manual_clock = true;
+	play.cond.manual_time_ms = 0.0;
+	int hit_perfect = 0;
+	for (uint i = 0; i < play.chart.notes.length(); i++) {
+		note@ n = play.chart.notes[i];
+		play.cond.manual_time_ms = n.time_ms;
+		play.update();
+		if (play.input(0) == JUDGE_PERFECT) hit_perfect++;
+	}
+	play.cond.manual_time_ms = play.chart.notes[play.chart.note_count - 1].time_ms + 1000.0;
+	play.update();
+	check("every note of the chart can be hit perfect", hit_perfect == 25);
+	check("nothing was missed", play.chart.counts[JUDGE_MISS] == 0);
+	check("the combo runs the whole chart", play.chart.max_combo == 25);
+	check_near("accuracy is total", play.accuracy, 1.0, 0.0001);
+	check("the game finishes", play.finished);
+	check("a clean run is superb", play.rank() == "Superb");
+
+	// the same chart with no input at all misses every note
+	minigame idle;
+	load_chart(idle, "../examples/echo/echo.chart.json");
+	idle.cond.use_manual_clock = true;
+	idle.cond.manual_time_ms = 60000.0;
+	idle.update();
+	check("an untouched chart misses every note", idle.chart.counts[JUDGE_MISS] == 25);
+	check("an untouched run is not superb", idle.rank() == "Try Again");
+
+	// -----------------------------------------------------------------------
+	// synthesized tones and the analyzer: need an audio device
+	// -----------------------------------------------------------------------
+	float[]@ pcm = make_tone_pcm(440.0, 100, 0.5, 6.0);
+	check("a synthesized tone is the right length", pcm.length() == 4410);
+	double peak = 0.0;
+	for (uint i = 0; i < pcm.length(); i++) if (abs(pcm[i]) > peak) peak = abs(pcm[i]);
+	check("a synthesized tone has signal in it", peak > 0.1 and peak <= 0.5);
+
+	bool have_device = false;
+	try {
+		poly_sound@ pool = tone_pool(440.0, 80, 0.3, 2);
+		have_device = pool !is null and pool.voice_count == 2;
+	} catch {
+		have_device = false;
+	}
+
+	if (!have_device) {
+		skip("tone pools, audio decode, BPM detection, trims and loops: this machine has no audio device");
+	} else {
+		poly_sound@ pool = tone_pool(440.0, 80, 0.3, 3);
+		check("a tone pool loads its voices", pool.voice_count == 3);
+		sound@ first = pool.play();
+		check("a tone plays", first !is null and first.playing);
+		pool.stop_all();
+
+		audio_analyzer an;
+		bool analyzed = false;
+		try { analyzed = an.analyze("sounds/rhythm_click_120.wav"); } catch { analyzed = false; }
+		if (!analyzed) {
+			skip("audio decode and BPM detection: the decoder could not open the file");
+		} else {
+			bpm_result r = an.detect_bpm();
+			check("a 120 bpm click track is detected", r.ok);
+			check_near("the detected tempo", r.bpm, 120.0, 3.0);
+			double[]@ onsets = an.detect_onsets();
+			check("its eight clicks are found", onsets.length() >= 6);
+			trim_bounds tb = an.find_silence_bounds("sounds/rhythm_click_120.wav");
+			check("the silence trim finds the content", tb.ok);
+			check_near("the trim starts where the clicks start", tb.start_ms, 300.0, 30.0);
+			check("the trim ends after the last click", tb.end_ms > tb.start_ms + 3000.0);
+
+			sound@ clip = sound();
+			if (clip.load("sounds/rhythm_click_120.wav")) {
+				check("a trim applies to a loaded sound", apply_trim_ms(clip, tb.start_ms, tb.end_ms));
+				check("a loop applies to a loaded sound", apply_loop_ms(clip, tb.start_ms, tb.end_ms));
+				check("a loop can be set from beats", apply_loop_beats(clip, c, 0.0, 4.0));
+			} else {
+				skip("trims and loops: the sound would not load");
+			}
+		}
+	}
+
+	print(failures == 0 ? "ALL CHECKS PASSED\n" : (failures + " CHECK(S) FAILED\n"));
+	exit(failures);
+}

@@ -1,0 +1,10 @@
+{
+  "bpm": 120,
+  "ticks_per_beat": 48,
+  "events": [
+    {"beat": 1.0, "cue": "call0"},
+    {"beat": 2.0, "cue": "hit", "input": true, "lane": 0},
+    {"beat": 3.0, "cue": "call1"},
+    {"beat": 4.0, "cue": "hit", "input": true, "lane": 0, "hold": true, "end": 6.0}
+  ]
+}

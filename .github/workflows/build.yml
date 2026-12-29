@@ -74,6 +74,14 @@ jobs:
           "$NVGT" -I include tests/cards_selftest.nvgt 2>&1 | tee /tmp/cards.log
           { echo '## Cards selftest'; echo; echo '```'; tail -2 /tmp/cards.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run the rhythm engine selftest
+        env:
+          NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
+        run: |
+          set -o pipefail
+          "$NVGT" -I include tests/rhythm_selftest.nvgt 2>&1 | tee /tmp/rhythm.log
+          { echo '## Rhythm engine selftest'; echo; echo '```'; tail -2 /tmp/rhythm.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Run the collider selftest
         env:
           NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
@@ -308,6 +316,10 @@ jobs:
           "$NVGT" -c -p windows -I ../../include skeleton.nvgt
           test -f skeleton.zip || { echo 'no package produced'; exit 1; }
           cp skeleton.zip ../../dist/skeleton.zip
+          cd ../echo
+          "$NVGT" -c -p windows -I ../../include echo.nvgt
+          test -f echo.zip || { echo 'no package produced'; exit 1; }
+          cp echo.zip ../../dist/echo.zip
           ls -l ../../dist/
 
       - name: Attach the Windows example

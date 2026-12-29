@@ -1,0 +1,275 @@
+/* rhythm/chart.nvgt - notes, judgment and scoring for the NVGT rhythm engine.
+ *
+ * A beatmap holds timed notes (taps and holds), added in ms or by beat via a
+ * conductor. Feed it player inputs (press / release) to get timing judgments,
+ * and call update() each frame to auto-miss notes that slip past their window.
+ * Scoring, combo, accuracy, ranking and early/late feedback are built in.
+ */
+
+#include "conductor.nvgt"
+
+namespace rhythm {
+
+enum judgment { JUDGE_NONE = -1, JUDGE_PERFECT = 0, JUDGE_GREAT = 1, JUDGE_GOOD = 2, JUDGE_MISS = 3 }
+
+string judgment_name(int j) {
+	switch (j) {
+		case JUDGE_PERFECT: return "perfect";
+		case JUDGE_GREAT: return "great";
+		case JUDGE_GOOD: return "good";
+		case JUDGE_MISS: return "miss";
+	}
+	return "none";
+}
+
+class note {
+	double time_ms = 0.0;      // when the head must be hit
+	double end_ms = 0.0;       // for holds; <= time_ms means a tap
+	int lane = 0;              // key / column
+	int type = 0;              // user-defined numeric tag
+	string tag;               // user-defined string tag (e.g. a cue id to play on hit)
+	bool hit = false;          // fully resolved (hit or missed)
+	int result = JUDGE_NONE;   // final judgment once resolved
+	double error_ms = 0.0;     // signed timing error of the resolving action (+ = late)
+	// hold bookkeeping
+	int head_result = JUDGE_NONE; // judgment of the initial press (holds)
+	bool holding = false;         // currently being held
+
+	note() {}
+	note(double time_ms, int lane = 0, int type = 0) { this.time_ms = time_ms; this.lane = lane; this.type = type; }
+	bool get_is_hold() const property { return end_ms > time_ms; }
+	double get_length_ms() const property { return end_ms > time_ms ? end_ms - time_ms : 0.0; }
+}
+
+// Absolute-value timing windows (ms). perfect<=great<=good for the head; a hold
+// release is judged against `release`.
+class judgment_windows {
+	double perfect = 25.0;
+	double great = 55.0;
+	double good = 90.0;
+	double release = 100.0; // window for releasing a hold near its end
+	judgment_windows() {}
+	judgment_windows(double perfect, double great, double good) { this.perfect = perfect; this.great = great; this.good = good; this.release = good + 10.0; }
+	int classify(double abs_error) const {
+		if (abs_error <= perfect) return JUDGE_PERFECT;
+		if (abs_error <= great) return JUDGE_GREAT;
+		if (abs_error <= good) return JUDGE_GOOD;
+		return JUDGE_NONE;
+	}
+}
+
+funcdef void note_event(note@ n);
+
+class beatmap {
+	note@[] notes;
+	judgment_windows windows;
+
+	// scoring / stats
+	int score = 0;
+	int combo = 0;
+	int max_combo = 0;
+	int[] counts = { 0, 0, 0, 0 }; // indexed by JUDGE_PERFECT..JUDGE_MISS
+	int[] points = { 300, 200, 100, 0 };
+
+	note_event@ on_hit;   // fired when a note resolves as a hit
+	note_event@ on_miss;  // fired when a note resolves as a miss
+
+	private uint _active = 0;         // first not-yet-resolved note index
+	private bool _sorted = true;
+	private note@[] _active_holds;    // holds currently being held
+
+	// --- authoring ---------------------------------------------------------
+	note@ add(double time_ms, int lane = 0, int type = 0) {
+		note n(time_ms, lane, type);
+		notes.insert_last(n);
+		if (notes.length() > 1 && notes[notes.length()-2].time_ms > time_ms) _sorted = false;
+		return n;
+	}
+	note@ add_beat(conductor@ c, double beat, int lane = 0, int type = 0) { return add(c.time_of_beat(beat), lane, type); }
+	note@ add_hold(double time_ms, double end_ms, int lane = 0, int type = 0) {
+		note@ n = add(time_ms, lane, type); n.end_ms = end_ms; return n;
+	}
+	note@ add_hold_beats(conductor@ c, double start_beat, double end_beat, int lane = 0, int type = 0) {
+		return add_hold(c.time_of_beat(start_beat), c.time_of_beat(end_beat), lane, type);
+	}
+
+	void sort() {
+		for (uint i = 1; i < notes.length(); i++) {
+			note@ key = notes[i]; int j = int(i) - 1;
+			while (j >= 0 && notes[j].time_ms > key.time_ms) { @notes[j+1] = @notes[j]; j--; }
+			@notes[j+1] = @key;
+		}
+		_sorted = true;
+	}
+
+	void reset() {
+		for (uint i = 0; i < notes.length(); i++) {
+			note@ n = notes[i]; n.hit = false; n.result = JUDGE_NONE; n.error_ms = 0.0; n.head_result = JUDGE_NONE; n.holding = false;
+		}
+		score = 0; combo = 0; max_combo = 0; _active = 0;
+		_active_holds.resize(0);
+		for (uint i = 0; i < counts.length(); i++) counts[i] = 0;
+	}
+
+	int get_note_count() const property { return notes.length(); }
+	int get_remaining() const property { int r = 0; for (uint i = 0; i < notes.length(); i++) if (!notes[i].hit) r++; return r; }
+	bool get_finished() const property { return _active >= notes.length() && _active_holds.length() == 0; }
+	bool is_holding(int lane) const {
+		for (uint i = 0; i < _active_holds.length(); i++) if (_active_holds[i].lane == lane) return true;
+		return false;
+	}
+
+	// --- gameplay ----------------------------------------------------------
+	// Press input on `lane` at input_time_ms. Matches the nearest unresolved note
+	// head within the good window. A tap resolves immediately; a hold begins
+	// holding (resolve it later with release()). Returns the HEAD judgment, or
+	// JUDGE_NONE if nothing was close enough. Matched note returned via out_note.
+	int press(double input_time_ms, int lane, note@&out out_note) {
+		if (!_sorted) sort();
+		@out_note = null;
+		int best = -1; double best_abs = windows.good + 1.0;
+		for (uint i = _active; i < notes.length(); i++) {
+			note@ n = notes[i];
+			if (n.hit || n.holding || n.lane != lane) continue;
+			double dt = n.time_ms - input_time_ms;
+			if (dt > windows.good) break; // sorted: nothing closer beyond here
+			double a = dt < 0 ? -dt : dt;
+			if (a < best_abs) { best_abs = a; best = int(i); }
+		}
+		if (best < 0) return JUDGE_NONE;
+		note@ n = notes[best];
+		int j = windows.classify(best_abs);
+		if (j == JUDGE_NONE) return JUDGE_NONE;
+		@out_note = n;
+		if (n.is_hold) {
+			n.holding = true; n.head_result = j; n.error_ms = input_time_ms - n.time_ms;
+			_active_holds.insert_last(n);
+			return j; // not scored until release / auto-complete
+		}
+		n.hit = true; n.result = j; n.error_ms = input_time_ms - n.time_ms;
+		_apply(j);
+		if (on_hit !is null) on_hit(n);
+		_advance_active();
+		return j;
+	}
+	int press(double input_time_ms, int lane) { note@ tmp; return press(input_time_ms, lane, tmp); }
+	// Back-compat alias: for tap-only charts, judge() == press().
+	int judge(double input_time_ms, int lane, note@&out out_note) { return press(input_time_ms, lane, out_note); }
+	int judge(double input_time_ms, int lane) { note@ tmp; return press(input_time_ms, lane, tmp); }
+
+	// Release input on `lane`. Resolves the active hold on that lane by judging
+	// the release against the note's end. Releasing well before the end breaks
+	// the hold (miss). The final result is the WORSE of head and tail. Returns
+	// the final judgment, or JUDGE_NONE if no hold was active on that lane.
+	int release(double input_time_ms, int lane, note@&out out_note) {
+		@out_note = null;
+		int idx = -1;
+		for (uint i = 0; i < _active_holds.length(); i++) if (_active_holds[i].lane == lane) { idx = int(i); break; }
+		if (idx < 0) return JUDGE_NONE;
+		note@ n = _active_holds[idx];
+		@out_note = n;
+		_active_holds.remove_at(idx);
+		double tail_err = input_time_ms - n.end_ms;
+		int final;
+		if (input_time_ms < n.end_ms - windows.release) {
+			final = JUDGE_MISS; // let go too early -> broken hold
+		} else {
+			double a = tail_err < 0 ? -tail_err : tail_err;
+			int jtail;
+			if (a <= windows.perfect) jtail = JUDGE_PERFECT;
+			else if (a <= windows.great) jtail = JUDGE_GREAT;
+			else if (a <= windows.release) jtail = JUDGE_GOOD;
+			else jtail = JUDGE_MISS;
+			final = n.head_result > jtail ? n.head_result : jtail; // worse of head and tail
+		}
+		n.hit = true; n.holding = false; n.result = final; n.error_ms = tail_err;
+		_apply(final);
+		if (final == JUDGE_MISS) { if (on_miss !is null) on_miss(n); }
+		else if (on_hit !is null) on_hit(n);
+		_advance_active();
+		return final;
+	}
+	int release(double input_time_ms, int lane) { note@ tmp; return release(input_time_ms, lane, tmp); }
+
+	// Call every frame with the current song time. Auto-misses note heads whose
+	// good window fully passed, and auto-completes holds still held past their
+	// end (a successful hold-through). Returns the number of newly missed notes.
+	int update(double song_time_ms) {
+		if (!_sorted) sort();
+		int missed = 0;
+		// auto-complete holds held through to the end without an explicit release
+		for (int i = int(_active_holds.length()) - 1; i >= 0; i--) {
+			note@ n = _active_holds[i];
+			if (song_time_ms > n.end_ms + windows.release) {
+				_active_holds.remove_at(i);
+				n.hit = true; n.holding = false; n.result = n.head_result; n.error_ms = 0.0;
+				_apply(n.result);
+				if (n.result == JUDGE_MISS) { if (on_miss !is null) on_miss(n); } else if (on_hit !is null) on_hit(n);
+			}
+		}
+		// auto-miss unpressed heads
+		for (uint i = _active; i < notes.length(); i++) {
+			note@ n = notes[i];
+			if (n.hit || n.holding) continue;
+			if (song_time_ms - n.time_ms > windows.good) {
+				n.hit = true; n.result = JUDGE_MISS; n.error_ms = song_time_ms - n.time_ms;
+				_apply(JUDGE_MISS);
+				if (on_miss !is null) on_miss(n);
+				missed++;
+			} else if (n.time_ms - song_time_ms > windows.good) {
+				break;
+			}
+		}
+		_advance_active();
+		return missed;
+	}
+
+	// Notes with head time in [from_ms, to_ms] - for spawning audio cues / visuals.
+	note@[]@ notes_in_window(double from_ms, double to_ms) {
+		note@[] r;
+		for (uint i = 0; i < notes.length(); i++) {
+			double t = notes[i].time_ms;
+			if (t >= from_ms && t <= to_ms) r.insert_last(notes[i]);
+		}
+		return r;
+	}
+
+	double get_accuracy() const property {
+		int total = counts[0] + counts[1] + counts[2] + counts[3];
+		if (total == 0) return 1.0;
+		double w = counts[0] * 1.0 + counts[1] * 0.66 + counts[2] * 0.33;
+		return w / total;
+	}
+
+	// --- internals ---------------------------------------------------------
+	private void _apply(int j) {
+		counts[j]++;
+		score += points[j];
+		if (j == JUDGE_MISS) combo = 0;
+		else { combo++; if (combo > max_combo) max_combo = combo; }
+	}
+	private void _advance_active() {
+		while (_active < notes.length() && notes[_active].hit) _active++;
+	}
+}
+
+// --- feedback / ranking (Rhythm-Heaven style) ------------------------------
+
+// Human-readable early/late/on-time word for a signed timing error.
+string timing_word(double error_ms, const judgment_windows&in w) {
+	double a = error_ms < 0 ? -error_ms : error_ms;
+	if (a <= w.perfect) return "just right";
+	string dir = error_ms < 0 ? "early" : "late";
+	if (a <= w.great) return "slightly " + dir;
+	if (a <= w.good) return dir;
+	return "way " + dir;
+}
+
+// Overall grade for a finished beatmap. Tune thresholds to taste.
+string rank_performance(const beatmap@ bm, double superb_accuracy = 0.9, double ok_accuracy = 0.6) {
+	if (bm.accuracy >= superb_accuracy && bm.counts[JUDGE_MISS] == 0) return "Superb";
+	if (bm.accuracy >= ok_accuracy) return "OK";
+	return "Try Again";
+}
+
+} // namespace rhythm

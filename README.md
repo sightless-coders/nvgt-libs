@@ -1757,3 +1757,105 @@ Nobody has heard this play. The machine that prepared it has no audio device: th
 and checked, the demo was compiled with NVGT 0.90.0-dev against a stub of the plugin's registered
 API, and the DLL's imports and build strings were read. The first real run is on Windows with a
 sound card.
+
+## rhythm: a rhythm-game engine, audio first
+
+A rhythm game is one of the few genres that works entirely by ear, so this engine has no graphics
+and no plugins: offline audio analysis (BPM, onsets, silence, loop points), a real-time beat clock,
+a note and judgment layer, audio-cue sequencing, and two human-authorable chart formats.
+
+`include/rhythm/` is a directory of its own, like `nv_form`, because the engine is ten modules
+rather than one file. Include the umbrella and everything lives in `namespace rhythm`:
+
+```
+#include "rhythm/rhythm_engine.nvgt"
+
+using namespace rhythm;
+```
+
+- `rhythm_engine.nvgt` - the umbrella include.
+- `includes/analysis.nvgt` - `audio_analyzer`: BPM from a spectral-flux onset envelope and
+  autocorrelation, onset times, silence bounds, and loop points with a waveform seam check. It
+  decodes once and answers many questions, and never touches the audio device.
+- `includes/conductor.nvgt` - `conductor`, the clock: song position to beats, bars and phase,
+  scheduling helpers, beat and subdivision crossing detection; plus a songless `metronome`.
+- `includes/chart.nvgt` - `beatmap`: taps and holds, judgment windows, combo, accuracy, rank, and
+  the early/late wording.
+- `includes/sequencer.nvgt` - cue events on the beat, `count_in`, `call_and_response`.
+- `includes/sfx.nvgt` - `poly_sound`, a round-robin voice pool, and `make_tone_pcm`, which
+  synthesizes a decaying tone, so a game can ship with no audio files at all.
+- `includes/patterns.nvgt` - the grid DSL (`parse_grid("x.x.")`) and a `cue_library` of cues,
+  roles and nested patterns, with an RHRE `data.json` import.
+- `includes/minigame.nvgt` - the framework that ties the conductor, sequencer, beatmap and cue
+  library together.
+- `includes/chart_io.nvgt`, `includes/rr_format.nvgt` - the two chart loaders: chart JSON, and
+  Rhythm-Rage-style `.lvl` text charts.
+- `includes/loops.nvgt` - silence trims and loop points applied to a live sound, non-destructively.
+- `documentation.html` - the walkthrough that came with the engine, kept as it was.
+
+`include/rhythm/README.md` is the engine's own README: layout, quick start, the core objects, both
+chart formats and the gotchas its author wrote down.
+
+### The example: echo
+
+`examples/echo/` is a complete game on the engine, and it ships no audio files: every tone is
+synthesized with `make_tone_pcm`, and the patterns are not in the code at all.
+
+The game plays a pattern of tones, then you play it back on the space bar. Six rounds, two notes in
+the first and six in the last, a click to count in, and a spoken announcement at the top of each
+round and at the end. Space or enter answers, escape quits, R plays again. It is the call and
+response shape the engine was built for, and the whole chart is `echo.chart.json`: 62 events, 25 of
+them notes for the player, 50 seconds long at 96 BPM. A new set of rounds is a new chart and no
+code.
+
+`#pragma asset "echo.chart.json"` puts the chart inside the compiled game, so `echo.exe` runs on
+its own. Run the source with `nvgt -I ../../include echo.nvgt` from the example's folder.
+
+### What the checks cover
+
+`tests/rhythm_selftest.nvgt` is 99 checks and needs no window and no keyboard. With an audio device
+it is 99 of 99; with none it is 88 of 88 plus one SKIP line, so it is green on a CI runner:
+
+- the clock's musical maths, beat crossing and the calibration offset;
+- the metronome ticking off its own clock;
+- judgment windows, scoring, combo, accuracy, holds that are held through and holds that are let go
+  early, auto-miss, and the rank;
+- the sequencer's ordering, one-shot firing and rewind;
+- the grid DSL, cue roles, nested pattern flattening and the RHRE import;
+- both chart loaders, on fixtures in `tests/fixtures/rhythm/`;
+- the echo chart played through with simulated input at every note time: 25 of 25 perfect, no
+  misses, accuracy 1, rank Superb; and the same chart with no input at all, which misses all 25;
+- with an audio device: tone pools, a 120 BPM click track detected to within 3 BPM, its eight
+  onsets, the silence trim landing where the clicks start, and trims and loops applied to a loaded
+  sound.
+
+### What is unproven
+
+Nobody has heard this play. The machine that prepared it has no audio device: every tone, cue and
+judgment was exercised with the audio going to a null device, and the game was run end to end with
+a scripted player that pressed each note within 4 ms, in real time, for the full 50 seconds
+(25 perfect, score 7500 of 7500, rank Superb). What that does not prove is what it sounds like:
+whether the call tones are distinguishable at speed, whether the answer tone is loud enough over
+them, and whether the speech announcements land before the pattern starts rather than over it.
+Those need his ears, on Windows, with a sound card.
+
+The keyboard path is also unproven here: the scripted run called `input()` directly, so the
+`key_pressed` polling in `main()` has been compiled but not pressed.
+
+### Four things to know before building on it
+
+- **No audio device throws.** `sound.load_pcm` raises when the sound engine cannot start a device,
+  so anything that builds tones at startup (`tone_pool`, `make_tones`) dies with a stack trace
+  unless it is wrapped in `try`/`catch`. `examples/echo` wraps it and says which of the two
+  problems it hit: a missing chart, or no audio device.
+- **`count_in()` schedules negative beats.** On a clock that starts at 0 - which is every songless
+  game, and a song-backed one too - all four count-in events are already past and fire together on
+  the first `update()`. Verified: four events at -2000 to -500 ms, four fired at clock 0. Count in
+  on positive beats instead, the way `echo.chart.json` does with its four clicks at beats 4 to 7.
+- **`minigame.start()` does not reset the beatmap.** `seq.rewind()` and `cond.resync()` happen
+  inside it, but the notes stay hit and the score stays spent, so a second round needs
+  `mg.chart.reset()` first. `examples/echo` does that in its own `start()`.
+- **The minigame plays one `sound` per cue.** `cue_def.snd` is a single sound, so a cue that
+  repeats faster than its own length cuts itself off. The engine's `poly_sound` exists for exactly
+  this but the minigame path does not use it; at 130 ms tones and at most half a beat apart, echo
+  does not show it.

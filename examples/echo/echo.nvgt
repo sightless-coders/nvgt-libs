@@ -1,0 +1,132 @@
+/* echo.nvgt - call and response, the shape the rhythm engine was built for.
+ *
+ * The game plays a pattern of tones, then you play it back on the space bar. Six rounds,
+ * two notes in the first and six in the last. Every sound is synthesized here, so the
+ * game ships with no audio files: the chart and this script are the whole thing.
+ *
+ * The patterns are not in this file. echo.chart.json holds the call tones and the notes
+ * you have to answer, so a new set of rounds is a new chart and no code at all.
+ *
+ * Run it from this folder:   nvgt -I ../../include echo.nvgt
+ * Keys: space or enter to answer, escape to quit, R to play again.
+ */
+
+// The chart travels inside the compiled game, so echo.exe runs on its own.
+#pragma asset "echo.chart.json"
+
+#include "rhythm/rhythm_engine.nvgt"
+
+using namespace rhythm;
+
+// ---------------------------------------------------------------------------
+// speech: the screen reader when one is running, the synthesiser when not
+// ---------------------------------------------------------------------------
+tts_voice@ voice = null;
+
+void say(const string&in text, bool interrupt = true) {
+	if (text.is_empty()) return;
+	if (screen_reader_has_speech()) { screen_reader_speak(text, interrupt); return; }
+	if (@voice is null) @voice = tts_voice();
+	if (@voice is null) return;
+	if (interrupt) voice.speak_interrupt(text);
+	else voice.speak(text);
+}
+
+// A chart cue whose id begins "say:" is an announcement, not a sound.
+void on_cue(const string&in id, double scheduled_ms) {
+	if (id.find("say:") == 0) say(id.substr(4));
+}
+
+// ---------------------------------------------------------------------------
+// the game
+// ---------------------------------------------------------------------------
+class echo {
+	minigame mg;
+	cue_library@ lib;
+	sound@ miss;
+
+	// Load the tones and the chart. Returns false when the chart is missing or
+	// when this machine has no audio device, which is worth saying out loud
+	// rather than crashing on.
+	bool setup(const string&in chart_path, string&out why) {
+		@lib = cue_library();
+		mg.set_library(lib);
+		@mg.on_cued = on_cue;
+		chart_meta m = load_chart(mg, chart_path);
+		if (!m.ok) { why = "the chart " + chart_path + " could not be read"; return false; }
+		if (!make_tones()) { why = "this machine has no audio device, so the game cannot make its tones"; return false; }
+		@mg.miss_sound = miss;
+		return true;
+	}
+
+	// The call is four rising pitches, a click to count in, and a bright answer
+	// tone. make_tone_pcm comes from the engine's sfx module.
+	bool make_tones() {
+		try {
+			add_tone("count", 1200.0, 60, 0.30, 14.0);
+			add_tone("call0", 523.25, 130, 0.45, 8.0);
+			add_tone("call1", 587.33, 130, 0.45, 8.0);
+			add_tone("call2", 659.25, 130, 0.45, 8.0);
+			add_tone("call3", 783.99, 130, 0.45, 8.0);
+			add_tone("hit", 880.0, 90, 0.35, 12.0);
+			@miss = sound();
+			if (!miss.load_pcm(make_tone_pcm(110.0, 160, 0.5, 9.0), 44100, 1)) return false;
+		} catch {
+			return false;   // sound.load_pcm throws when there is no audio device
+		}
+		return true;
+	}
+
+	void add_tone(const string&in id, float freq, int ms, float amp, float decay) {
+		cue_def@ c = cue_def(id);
+		sound@ s = sound();
+		if (s.load_pcm(make_tone_pcm(freq, ms, amp, decay), 44100, 1)) @c.snd = s;
+		lib.add_cue(c);
+	}
+
+	// The chart is songless: a fixed tempo, timed by the engine's own clock.
+	void start() {
+		mg.chart.reset();
+		mg.start(null);
+	}
+	void update() { mg.update(); }
+	int input() { return mg.input(0); }
+	bool finished() { return mg.finished; }
+
+	string result_text() {
+		beatmap@ bm = mg.chart;
+		int notes = bm.note_count;
+		return "Score " + mg.score + " of " + (notes * 300) + ". "
+			+ bm.counts[JUDGE_PERFECT] + " perfect, " + bm.counts[JUDGE_GREAT] + " great, "
+			+ bm.counts[JUDGE_GOOD] + " good, " + bm.counts[JUDGE_MISS] + " miss. "
+			+ "Accuracy " + int(mg.accuracy * 100.0) + " percent, best combo " + bm.max_combo
+			+ " of " + notes + ". Rank " + mg.rank() + ".";
+	}
+}
+
+void main() {
+	echo game;
+	string why;
+	if (!game.setup("echo.chart.json", why)) {
+		print("Echo cannot start: " + why + ".\n");
+		say("Echo cannot start. " + why + ".");
+		return;
+	}
+	show_window("Echo");
+	while (true) {
+		game.start();
+		say("Space to answer. Escape to quit.");
+		while (!game.finished() && !key_pressed(KEY_ESCAPE)) {
+			wait(2);
+			game.update();
+			if (key_pressed(KEY_SPACE) or key_pressed(KEY_RETURN)) game.input();
+		}
+		if (key_pressed(KEY_ESCAPE)) break;
+		string result = game.result_text();
+		print(result + "\n");
+		say(result);
+		say("Press R to play again, escape to quit.", false);
+		while (!key_pressed(KEY_ESCAPE) && !key_pressed(KEY_R)) wait(10);
+		if (key_pressed(KEY_ESCAPE)) break;
+	}
+}

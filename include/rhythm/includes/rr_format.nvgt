@@ -1,0 +1,143 @@
+/* rhythm/rr_format.nvgt - load "Rhythm Rage"-style .lvl chart files.
+ *
+ * A compact, human-authored text format (times in milliseconds):
+ *
+ *   BlueBear                                        # game name (first line)
+ *   music name=bluebear jingle=jingle_basa volume=-7
+ *   misc reaction=105                               # hit window (ms)
+ *   play   name=donutOut  time=6850 alias=d1        # auto-played cue
+ *   action key=space fail=bluefail name=donutChomp time=8000 alias=d2   # input note
+ *   ! d1,d2 10286                                   # re-instance the (out,action)
+ *                                                   #   pair anchored at this time
+ *
+ * `play` -> a scheduled cue; `action` -> an input note the player must hit.
+ * `! out,act T` places the pair so `out` is at T and `act` keeps its original
+ * offset from `out`. Cue sounds are auto-loaded from sfx_folder/<name>.ogg.
+ */
+
+#include "minigame.nvgt"
+
+namespace rhythm {
+
+class rr_meta {
+	string game;
+	string music;
+	string jingle;
+	float volume = 0.0;
+	float reaction = 0.0;   // hit window in ms
+	int cue_count = 0;
+	int input_count = 0;
+	bool ok = false;
+}
+
+class rr_alias { string sound; double time = 0.0; }
+
+// Parse key=value tokens from a line (ach= is special: its value runs to EOL).
+dictionary@ _rr_kv(const string&in line, string&out ach_out) {
+	dictionary@ kv = dictionary();
+	string work = line;
+	ach_out = "";
+	int ap = work.find("ach=");
+	if (ap >= 0) { ach_out = work.substr(ap + 4); work = work.substr(0, ap); }
+	array<string>@ toks = work.split(" ");
+	for (uint i = 0; i < toks.length(); i++) {
+		string t = toks[i];
+		int eq = t.find("=");
+		if (eq > 0) kv.set(t.substr(0, eq), t.substr(eq + 1));
+	}
+	return kv;
+}
+string _get(dictionary@ kv, const string&in key, const string&in def = "") {
+	if (!kv.exists(key)) return def;
+	string v; kv.get(key, v); return v;
+}
+
+// Load a .lvl into a minigame. Creates/uses mg's cue_library; loads each named
+// sound from sfx_folder. Returns metadata (ok=false on failure).
+rr_meta load_rhythm_rage(minigame@ mg, const string&in path, const string&in sfx_folder = "") {
+	rr_meta m;
+	if (mg is null) return m;
+	file f;
+	if (!f.open(path, "rb")) return m;
+	string data = f.read();
+	f.close();
+
+	if (mg.lib is null) { cue_library@ nl = cue_library(); mg.set_library(nl); }
+	cue_library@ lib = mg.lib;
+	string dir = sfx_folder;
+	if (dir.length() > 0) { string last = dir[dir.length()-1]; if (last != "/" && last != "\\") dir += "/"; }
+
+	// ensure a cue (with sound) exists for a given name
+	dictionary aliases; // name -> rr_alias@ (by alias id)
+	// helper via closure isn't available; do inline below.
+
+	array<string>@ lines = data.split("\n");
+	bool got_game = false;
+	for (uint li = 0; li < lines.length(); li++) {
+		string line = lines[li];
+		// strip CR and trailing/leading space
+		if (line.length() > 0 && line[line.length()-1] == "\r") line = line.substr(0, line.length()-1);
+		while (line.length() > 0 && line[0] == " ") line = line.substr(1);
+		if (line.length() == 0 || line[0] == "#") continue;
+
+		array<string>@ toks = line.split(" ");
+		string cmd = toks.length() > 0 ? toks[0] : "";
+
+		if (cmd == "music") {
+			string a; dictionary@ kv = _rr_kv(line, a);
+			m.music = _get(kv, "name"); m.jingle = _get(kv, "jingle");
+			string v = _get(kv, "volume"); if (v != "") m.volume = parse_float(v);
+		} else if (cmd == "misc") {
+			string a; dictionary@ kv = _rr_kv(line, a);
+			string r = _get(kv, "reaction"); if (r != "") m.reaction = parse_float(r);
+		} else if (cmd == "play" || cmd == "action") {
+			string ach; dictionary@ kv = _rr_kv(line, ach);
+			string name = _get(kv, "name");
+			double t = parse_double(_get(kv, "time", "0"));
+			string alias = _get(kv, "alias");
+			_rr_ensure_cue(lib, name, dir);
+			if (alias != "") { rr_alias@ ra = rr_alias(); ra.sound = name; ra.time = t; aliases.set(alias, @ra); }
+			if (cmd == "play") { mg.seq.at(t, name); m.cue_count++; }
+			else { note@ n = mg.chart.add(t, 0); n.tag = name; m.input_count++; }
+		} else if (cmd == "!") {
+			// ! out,act TIME
+			if (toks.length() < 3) continue;
+			array<string>@ pair = toks[1].split(",");
+			if (pair.length() < 2) continue;
+			double when = parse_double(toks[2]);
+			rr_alias@ oa = null; rr_alias@ aa = null;
+			aliases.get(pair[0], @oa); aliases.get(pair[1], @aa);
+			if (oa is null || aa is null) continue;
+			double off = aa.time - oa.time;
+			mg.seq.at(when, oa.sound); m.cue_count++;
+			note@ n = mg.chart.add(when + off, 0); n.tag = aa.sound; m.input_count++;
+		} else if (!got_game && line.find("=") < 0) {
+			m.game = line; got_game = true;
+		}
+	}
+
+	// hit windows from the reaction time (fallback to sensible defaults)
+	if (m.reaction > 0.0) {
+		mg.chart.windows.perfect = m.reaction * 0.35;
+		mg.chart.windows.great = m.reaction * 0.65;
+		mg.chart.windows.good = m.reaction;
+		mg.chart.windows.release = m.reaction + 20.0;
+	}
+	m.ok = true;
+	return m;
+}
+
+void _rr_ensure_cue(cue_library@ lib, const string&in name, const string&in dir) {
+	if (name == "" || lib.has_cue(name)) return;
+	cue_def@ c = cue_def(name);
+	if (dir != "") {
+		string[] exts = { ".ogg", ".wav", ".mp3", ".flac" };
+		for (uint i = 0; i < exts.length(); i++) {
+			sound@ s = sound();
+			if (s.load(dir + name + exts[i])) { @c.snd = s; break; }
+		}
+	}
+	lib.add_cue(c);
+}
+
+} // namespace rhythm

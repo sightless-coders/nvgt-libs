@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NVGT Rhythm Engine — Documentation</title>
+<style>
+  :root{
+    --bg:#fbfbfd; --panel:#ffffff; --ink:#1c2330; --muted:#5a6577; --line:#e4e7ee;
+    --accent:#6b4bd6; --accent2:#0e9f8f; --code-bg:#f4f5f9; --code-ink:#243; --kbd:#eef0f6;
+  }
+  @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+    --bg:#0f1218; --panel:#161b24; --ink:#e7ebf3; --muted:#9aa6b8; --line:#26303d;
+    --accent:#b39cff; --accent2:#4fd6c4; --code-bg:#0c1017; --code-ink:#d6deea; --kbd:#1d2530;
+  }}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;}
+  .wrap{max-width:900px;margin:0 auto;padding:2.2rem 1.2rem 5rem;}
+  header.hero{padding:2.4rem 0 1.4rem;border-bottom:1px solid var(--line);margin-bottom:2rem;}
+  h1{font-size:2.1rem;margin:0 0 .3rem;letter-spacing:-.02em;}
+  .tag{color:var(--muted);font-size:1.05rem;}
+  h2{font-size:1.5rem;margin:2.6rem 0 .8rem;padding-top:.4rem;letter-spacing:-.01em;}
+  h3{font-size:1.12rem;margin:1.6rem 0 .4rem;}
+  a{color:var(--accent);text-decoration:none;} a:hover{text-decoration:underline;}
+  p,li{color:var(--ink);} .muted{color:var(--muted);}
+  code{font-family:"SF Mono",ui-monospace,Menlo,Consolas,monospace;font-size:.9em;
+    background:var(--code-bg);padding:.12em .38em;border-radius:5px;color:var(--code-ink);}
+  pre{background:var(--code-bg);border:1px solid var(--line);border-radius:10px;
+    padding:1rem 1.1rem;overflow-x:auto;margin:.7rem 0 1.1rem;}
+  pre code{background:none;padding:0;font-size:.86rem;line-height:1.55;color:var(--code-ink);}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem 1.2rem;margin:1rem 0;}
+  .toc{columns:2;column-gap:2rem;margin:.5rem 0 0;padding:0;list-style:none;font-size:.95rem;}
+  .toc a{display:block;padding:.15rem 0;}
+  kbd{background:var(--kbd);border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;
+    padding:.05em .45em;font-family:inherit;font-size:.85em;}
+  table{border-collapse:collapse;width:100%;margin:.6rem 0 1.2rem;font-size:.93rem;display:block;overflow-x:auto;}
+  th,td{border:1px solid var(--line);padding:.5rem .7rem;text-align:left;vertical-align:top;}
+  th{background:var(--code-bg);font-weight:600;}
+  .pill{display:inline-block;background:var(--accent2);color:#fff;border-radius:999px;
+    padding:.08em .7em;font-size:.72rem;font-weight:600;letter-spacing:.03em;vertical-align:middle;}
+  .lead{font-size:1.1rem;}
+  hr{border:none;border-top:1px solid var(--line);margin:2.4rem 0;}
+  .note{border-left:3px solid var(--accent2);padding:.4rem 0 .4rem 1rem;margin:1rem 0;color:var(--muted);}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <h1>NVGT Rhythm Engine <span class="pill">audio-first</span></h1>
+  <p class="tag lead">A pure-<a href="https://nvgt.dev">NVGT</a> toolkit for building rhythm games — beat timing, note judging, scoring, and audio cues. No graphics required, no plugins.</p>
+</header>
+
+<p>Include one file and everything lives in the <code>rhythm::</code> namespace:</p>
+<pre><code>#include "rhythm_engine.nvgt"</code></pre>
+
+<h2>Contents</h2>
+<ul class="toc">
+  <li><a href="#idea">The big idea</a></li>
+  <li><a href="#start">Quick start</a></li>
+  <li><a href="#conductor">The beat clock</a></li>
+  <li><a href="#notes">Notes &amp; judging</a></li>
+  <li><a href="#holds">Hold notes</a></li>
+  <li><a href="#cues">Audio cues &amp; sounds</a></li>
+  <li><a href="#lvl">Authoring with .lvl files</a></li>
+  <li><a href="#json">Chart JSON</a></li>
+  <li><a href="#calib">Calibrating timing</a></li>
+  <li><a href="#tips">Tips &amp; gotchas</a></li>
+  <li><a href="#modules">Module reference</a></li>
+</ul>
+
+<h2 id="idea">The big idea</h2>
+<p>A rhythm game is three things, and this engine gives you each:</p>
+<ol>
+  <li><b>A clock</b> that tells you where you are in the song, in <i>beats and bars</i> — the <b>conductor</b>.</li>
+  <li><b>Notes</b> the player must hit on time, and a way to <b>judge</b> how close they were — the <b>beatmap</b>.</li>
+  <li><b>Sounds</b> that play automatically as cues, and feedback on every hit — the <b>sequencer</b> and <b>poly_sound</b>.</li>
+</ol>
+<p>The <b>minigame</b> ties them together so you mostly write: “load a chart, start the song, and each frame call <code>update()</code> and route the player’s key to <code>input()</code>.”</p>
+
+<h2 id="start">Quick start</h2>
+<p>A complete “tap on every beat” game:</p>
+<pre><code>#include "rhythm_engine.nvgt"
+
+void main() {
+    show_window("tap the beat");
+    sound song; song.load("song.mp3");
+
+    rhythm::minigame mg;
+    mg.set_tempo(120, 0, 4);                 // 120 BPM, first beat at 0 ms, 4/4
+
+    int beats = int(double(song.length_in_ms) / mg.cond.beat_ms());
+    for (int b = 0; b &lt; beats; b++)
+        mg.chart.add_beat(mg.cond, b, 0);    // a note on every beat, lane 0
+
+    mg.start(song);                          // start(null) for a song-less, fixed-tempo game
+    while (!key_pressed(KEY_ESCAPE)) {
+        wait(2);
+        mg.update();                         // advance clock, fire cues, auto-miss
+        if (key_pressed(KEY_SPACE)) mg.input(0);   // judge a tap
+        if (mg.finished) break;
+    }
+    // mg.rank() -> "Try Again" / "OK" / "Superb"
+}</code></pre>
+
+<h2 id="conductor">The beat clock (conductor)</h2>
+<p>The conductor reads the song’s playback position — the only clock that stays in sync with what the player hears — and converts it to musical time.</p>
+<pre><code>rhythm::conductor@ c = mg.cond;
+c.set_grid(128, 0, 4);      // bpm, first-downbeat in ms, beats per bar (time-sig top)
+
+c.beat();                   // current beat as a float (e.g. 12.5)
+c.bar();  c.beat_in_bar();  // which bar, and where in the bar
+c.beat_ms();  c.ms_per_bar();
+c.time_of_beat(16);         // ms of beat 16   (schedule things here)
+c.time_of_bar_beat(4, 0);   // ms of bar 4, beat 0  (start of the 5th bar)</code></pre>
+<p class="note">Time signature is just <code>beats_per_bar</code> (e.g. <code>3</code> for 3/4). Bars and beats are 0-based: bar 0 beat 0 is the first downbeat.</p>
+
+<h2 id="notes">Notes &amp; judging</h2>
+<p>The <b>beatmap</b> (<code>mg.chart</code>) holds notes and scores the player.</p>
+<pre><code>mg.chart.add(1500, 0);            // a note at 1500 ms, lane 0
+mg.chart.add_beat(mg.cond, 8, 0); // a note on beat 8
+
+// hit windows (ms). |error| within perfect &lt;= great &lt;= good scores; else it misses.
+mg.chart.windows.perfect = 25;
+mg.chart.windows.great   = 55;
+mg.chart.windows.good    = 90;
+
+int j = mg.input(0);              // press on lane 0 -> JUDGE_PERFECT/GREAT/GOOD/MISS/NONE
+mg.chart.score; mg.chart.combo; mg.chart.max_combo; mg.chart.accuracy;
+mg.chart.counts[rhythm::JUDGE_PERFECT];   // ...GREAT / GOOD / MISS</code></pre>
+<p>Feedback words and the final grade:</p>
+<pre><code>string when = rhythm::timing_word(note.error_ms, mg.chart.windows); // "just right", "early", "late"...
+string rank = rhythm::rank_performance(mg.chart);                   // "Try Again" / "OK" / "Superb"</code></pre>
+
+<h2 id="holds">Hold notes</h2>
+<p>Holds are press-and-release. Letting go early breaks them; holding through the end auto-completes.</p>
+<pre><code>mg.chart.add_hold(2000, 2400, 0);          // hold from 2000 to 2400 ms
+mg.chart.add_hold_beats(mg.cond, 4, 6, 0); // hold from beat 4 to beat 6
+
+// route both edges of the key:
+if (key_pressed(KEY_SPACE))  mg.input_hold_press(0);   // start the hold (or tap)
+if (key_released(KEY_SPACE)) mg.input_release(0);      // finish the hold</code></pre>
+
+<h2 id="cues">Audio cues &amp; sounds</h2>
+<p>The <b>sequencer</b> plays sounds automatically at scheduled times — the “telegraph” the player listens for. <b>poly_sound</b> lets fast sounds overlap instead of cutting each other off.</p>
+<pre><code>// schedule an auto cue:
+mg.seq.at_beat(mg.cond, 8, "throw");   // fires on beat 8
+
+// a bank of voices so rapid hits don't cut out; or a synth tone with no assets:
+rhythm::poly_sound hit; hit.load("hit.ogg", 6);
+hit.play(/*pan*/-0.3, /*pitch*/1.0);
+rhythm::poly_sound@ blip = rhythm::tone_pool(1320, 60, 0.5, 4);  // freq, ms, amp, voices</code></pre>
+<p>Call-and-response (the game claps a pattern, the player echoes it) is one call:</p>
+<pre><code>double[] phrase = {0, 1, 1.5, 3};
+mg.grid_call_response("x.x.x.x.", 2, /*call beat*/8, /*answer beat*/12, "clap", 0);</code></pre>
+
+<h2 id="lvl">Authoring with <code>.lvl</code> files</h2>
+<p>The friendliest way to write a chart by hand. Times are in <b>milliseconds</b>. <code>play</code> lines are auto-played cues, <code>action</code> lines are notes the player hits, and <code>!</code> re-uses a defined pair at a new time.</p>
+<pre><code>DiskDog
+music name=diskdog volume=-7
+misc reaction=100                       # hit window in ms
+play   name=throw  time=6850 alias=t1   # the game tosses (auto)
+action key=space name=catch time=10378 alias=c1   # you press to catch (7 beats later)
+! t1,c1 15000                           # another throw+catch, anchored at 15000 ms</code></pre>
+<pre><code>rhythm::minigame mg;
+rhythm::rr_meta lvl = rhythm::load_rhythm_rage(mg, "diskdog.lvl", "sfx/diskdog");
+mg.start(song);   // the cue sounds auto-load from the folder by name (.ogg/.wav/.mp3/.flac)</code></pre>
+
+<h2 id="json">Chart JSON</h2>
+<p>A machine-friendly format (e.g. produced by a converter). Beats + a tempo.</p>
+<pre><code>{ "bpm": 120, "ticks_per_beat": 48,
+  "events": [
+    { "beat": 1.0, "cue": "throwOut", "input": false },
+    { "beat": 3.0, "cue": "catchHit", "input": true, "lane": 0 },
+    { "beat": 5.0, "cue": "hold",     "input": true, "hold": true, "end": 7.0 }
+  ] }</code></pre>
+<pre><code>rhythm::chart_meta m = rhythm::load_chart(mg, "chart.json");  // input events -> notes, others -> cues</code></pre>
+
+<h2 id="calib">Calibrating timing</h2>
+<p>If the cues feel early or late against the song, nudge the whole chart with one number — <b>positive plays later</b>:</p>
+<pre><code>mg.cond.offset_ms = 80;   // play the chart 80 ms later
+
+// a live calibration you can bind to the arrow keys:
+if (key_pressed(KEY_UP))   mg.cond.offset_ms += 10;   // later
+if (key_pressed(KEY_DOWN)) mg.cond.offset_ms -= 10;   // earlier</code></pre>
+<p class="note">A song’s real BPM can differ from a game’s internal tempo — always measure the actual audio (<code>audio_analyzer.detect_bpm()</code>) and let players fine-tune the offset by ear.</p>
+
+<h2 id="tips">Tips &amp; gotchas</h2>
+<div class="card">
+<ul>
+  <li><b>Loaded sounds are resampled to the engine rate (~48&nbsp;kHz)</b>, so their frame numbers aren’t the file’s. Trim/loop in <b>milliseconds</b>, not frames.</li>
+  <li><b>Analysis is offline and slow</b> (an FFT in script). Detect BPM/onsets once and cache them; don’t re-analyze every launch.</li>
+  <li><b>Use <code>poly_sound</code> for anything rapid.</b> A single <code>sound</code> restarts when you call <code>play()</code> again, cutting the previous note.</li>
+  <li><b>Songless games</b> run at a fixed tempo: <code>mg.start(null)</code> (an internal clock drives the beats).</li>
+  <li>Sounds play at full volume and non-positional by default — good for music and UI.</li>
+</ul>
+</div>
+
+<h2 id="modules">Module reference</h2>
+<table>
+  <tr><th>File</th><th>What it gives you</th></tr>
+  <tr><td><code>rhythm_engine.nvgt</code></td><td>Umbrella include (pulls in everything below).</td></tr>
+  <tr><td><code>includes/conductor.nvgt</code></td><td><code>conductor</code> (clock → beats/bars, offset, bar/time-sig helpers) and a stand-alone <code>metronome</code>.</td></tr>
+  <tr><td><code>includes/chart.nvgt</code></td><td><code>beatmap</code>, <code>note</code>, taps + holds, judgment windows, scoring, <code>timing_word</code>, <code>rank_performance</code>.</td></tr>
+  <tr><td><code>includes/sequencer.nvgt</code></td><td><code>sequencer</code> (beat-scheduled cues), <code>count_in</code>, <code>call_and_response</code>.</td></tr>
+  <tr><td><code>includes/sfx.nvgt</code></td><td><code>poly_sound</code> (overlapping voices) and <code>tone_pool</code> / <code>make_tone_pcm</code>.</td></tr>
+  <tr><td><code>includes/minigame.nvgt</code></td><td><code>minigame</code> — the framework that wires clock + cues + notes + sounds together.</td></tr>
+  <tr><td><code>includes/patterns.nvgt</code></td><td><code>cue_library</code> (cues/patterns), the grid DSL (<code>parse_grid</code>), and RHRE <code>data.json</code> import.</td></tr>
+  <tr><td><code>includes/chart_io.nvgt</code></td><td><code>load_chart</code> — read a chart JSON into a minigame.</td></tr>
+  <tr><td><code>includes/rr_format.nvgt</code></td><td><code>load_rhythm_rage</code> — read a <code>.lvl</code> text chart.</td></tr>
+  <tr><td><code>includes/analysis.nvgt</code></td><td><code>audio_analyzer</code> — BPM, onsets, silence bounds, loop points (offline).</td></tr>
+  <tr><td><code>includes/loops.nvgt</code></td><td>Apply silence-trim / loop points to a live <code>sound</code> (non-destructive).</td></tr>
+</table>
+
+<hr>
+<p class="muted">See <code>CLAUDE.md</code> for a terse reference and the full API surface. Built with NVGT — <a href="https://nvgt.dev">nvgt.dev</a>.</p>
+
+</div>
+</body>
+</html>
