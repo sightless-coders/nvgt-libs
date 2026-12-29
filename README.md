@@ -34,7 +34,7 @@ LICENSE) with the credits above kept intact.
 ## What is in the box
 
 ```
-include/            one .nvgt per CAEpy .py module, plus cards.nvgt, collider.nvgt and dice.nvgt
+include/            one .nvgt per CAEpy .py module, plus cards.nvgt, collider.nvgt, dice.nvgt and door.nvgt
 examples/sound_maze/ a small playable game built on the framework
 tests/              headless checks, one selftest per library
 ```
@@ -220,6 +220,81 @@ void main() {
 load round trip, the export and import round trip, the lines it skips and the sound names,
 with a pool that records instead of playing. It runs headless in CI with the other selftests
 and writes a few small files beside itself.
+
+## door
+
+Travel points: rectangles on a map that move the player to another map at a coordinate, as
+soon as they walk in when the point is automatic, or on shift plus enter when it is manual.
+Each point keeps a looping sound positioned over the rectangle with a range, plays an opening
+sound when it is used, and a locked point refuses to travel and can put a collider in the way
+that says why.
+
+The library does not know your game. Everything it needs arrives through a `travel_host` that
+you subclass against your own globals:
+
+- `travel_pool()` and `open_pool()`: the `sound_pool` the looping travel sounds and the opening
+  sound play in. They can be the same pool. With null pools the points are silent.
+- `player_x()`, `player_y()` and `set_player_position(x, y)`: where the player is and how to
+  move them.
+- `load_map(destmap)`: load the destination map.
+- `after_travel()`: everything after the map loads, such as resetting the zone and updating the
+  world.
+- `spawn_locked_collider(minx, maxx, miny, maxy, text)`: put something in the way of a locked
+  point that speaks its text. Call `spawn_collider` from `collider.nvgt` here if you want that
+  library's colliders.
+- `manual_travel_requested()`: whether the player is asking to travel. The default is shift and
+  enter; override it for a different key or for a menu.
+
+What it gives you:
+
+- `spawn_travelpoint(host, minx, maxx, miny, maxy, destmap, destx, desty, endtext, looptype,
+  opentype, automatic, locked, lockedtext)`: make a point. The loop type and the open type are
+  sound names, played as `sounds/<name>.ogg`. A locked point with no text says "Locked.".
+- `travelcheck(host)`: call it every frame. It moves the player and loads the map when they are
+  inside a point and either the point is automatic or the player asked.
+- `destroy_all_travelpoints(host)`: stop every looping sound, stop the opening sound, and forget
+  the points. Travelling calls it for you.
+- `door_at(x, y)`: whether a travel point covers a tile.
+- `travelpoints`: the points themselves, each with its rectangle, destination, sounds and
+  `travsound` id.
+
+The opening sound plays after the points are stopped, so it is not cut off the moment the map
+loads, and it is stopped the next time the points are destroyed.
+
+```
+#include "collider.nvgt"
+#include "door.nvgt"
+
+class my_host : travel_host {
+	sound_pool doors;
+	sound_pool sounds;
+
+	sound_pool@ travel_pool() { return doors; }
+	sound_pool@ open_pool() { return sounds; }
+	double player_x() { return me.x; }
+	double player_y() { return me.y; }
+	void set_player_position(double x, double y) { me.x = x; me.y = y; }
+	void load_map(const string&in destmap) { gm.load_map(destmap); }
+	void after_travel() { current_zone = ""; check_zone(); wt.update(gm, me.x, me.y); }
+	void spawn_locked_collider(double minx, double maxx, double miny, double maxy, const string&in text) {
+		spawn_collider(int(minx), int(maxx), int(miny), int(maxy), text);
+	}
+}
+
+void main() {
+	my_host host;
+	spawn_travelpoint(host, 10, 12, 10, 12, "caves", 4, 9, "you go down", "door", "enter", true, false);
+	spawn_travelpoint(host, 20, 22, 20, 22, "vault", 1, 1, "", "door", "enter", false, true, "The vault is locked.");
+	while (true) {
+		wait(5);
+		travelcheck(host);
+	}
+}
+```
+
+`tests/door_selftest.nvgt` checks an automatic point, a manual one, a locked one that refuses
+and speaks its text, `door_at`, the sound ids it makes and destroys, and a host with no pools
+at all, using pools that record instead of playing. It runs headless in CI with the others.
 
 ## Building
 

@@ -1,0 +1,202 @@
+/*
+door.nvgt
+
+Travel points: rectangles on a map that move the player to another map at a coordinate, as
+soon as they walk in when the point is automatic, or on shift plus enter when it is manual.
+Each point keeps a looping sound positioned over the rectangle with a range, plays an opening
+sound when it is used, and a locked point refuses to travel and can put a collider in the way
+that says why.
+
+The library knows nothing about the game it is dropped into. Everything it needs from that
+game arrives through a travel_host: the pools the sounds play in, the player's position, the
+map loading, the world update and the collider. Subclass travel_host and fill those in against
+your own globals.
+
+Requires the sound_pool.nvgt that ships with NVGT.
+*/
+#include "sound_pool.nvgt"
+
+// What the library asks the game for. Subclass it and override the parts you have.
+class travel_host
+{
+// where the looping travel sounds play
+sound_pool@ travel_pool()
+{
+return null;
+}
+
+// where the opening sound plays, which can be the same pool
+sound_pool@ open_pool()
+{
+return null;
+}
+
+double player_x()
+{
+return 0;
+}
+
+double player_y()
+{
+return 0;
+}
+
+// put the player on the destination tile
+void set_player_position(double x, double y)
+{
+}
+
+// load the destination map
+void load_map(const string&in destmap)
+{
+}
+
+// after the map has loaded: reset the zone and update the world
+void after_travel()
+{
+}
+
+// put something in the way of a locked point that speaks its text
+void spawn_locked_collider(double minx, double maxx, double miny, double maxy, const string&in text)
+{
+}
+
+// a manual point is used on shift plus enter
+bool manual_travel_requested()
+{
+return key_up(KEY_LSHIFT) and key_up(KEY_RSHIFT) and key_repeating(KEY_RETURN);
+}
+}
+
+travelpoint@[]travelpoints(0);
+
+// the opening sound of the last travel, so it can be stopped with the rest
+int last_open_sound = -1;
+
+class travelpoint
+{
+bool automatic, locked;
+int travsound;
+double minx,maxx,miny,maxy;
+int destx,desty;
+string looptype;
+string opentype;
+string destmap;
+string endtext;
+string lockedtext;
+travelpoint(double mx,double mx2,double my,double my2,string dm,int dx,int dy,string et,string lsound,string osound,bool acl,bool ldk, string ltext)
+{
+minx=mx;
+maxx=mx2;
+miny=my;
+maxy=my2;
+destmap=dm;
+destx=dx;
+desty=dy;
+endtext=et;
+looptype=lsound;
+opentype=osound;
+automatic=acl;
+locked=ldk;
+lockedtext=ltext;
+travsound=-1;
+}
+}
+
+// Start the looping sound over a point. It is called on the point that is already in the
+// travelpoints array, so the sound id is stored where it will be found again.
+void start_travel_sound(travel_host@ host, travelpoint@ tp)
+{
+sound_pool@ pool = host.travel_pool();
+if (@pool == null or tp.looptype == "")
+return;
+tp.travsound = pool.play_2d("sounds/"+tp.looptype+".ogg", float(host.player_x()), float(host.player_y()), float(tp.minx), float(tp.miny), true);
+if (tp.travsound < 0)
+return;
+pool.update_sound_2d(tp.travsound, int(tp.minx), int(tp.miny));
+pool.update_sound_range_2d(tp.travsound, 0, int(tp.maxx-tp.minx), 0, int(tp.maxy-tp.miny));
+}
+
+void spawn_travelpoint(travel_host@ host,double minx,double maxx,double miny,double maxy,string destmap,int destx,int desty,string endtext,string looptype,string opentype,bool automatic,bool locked, string lockedtext = "")
+{
+travelpoint tp1(minx,maxx,miny,maxy,destmap,destx,desty,endtext,looptype,opentype,automatic,locked, lockedtext);
+travelpoints.insert_last(tp1);
+start_travel_sound(host, travelpoints[travelpoints.length()-1]);
+if (locked)
+{
+string text = lockedtext;
+if (text == "")
+text = "Locked.";
+host.spawn_locked_collider(minx, maxx, miny, maxy, text);
+}
+}
+
+// Move the player, stop the sounds, load the map, update the world, then play the opening
+// sound. The opening sound is played last so that stopping the points does not cut it off.
+void use_travelpoint(travel_host@ host, travelpoint@ tp)
+{
+host.set_player_position(tp.destx, tp.desty);
+destroy_all_travelpoints(host);
+host.load_map(tp.destmap);
+host.after_travel();
+sound_pool@ pool = host.open_pool();
+if (@pool != null and tp.opentype != "")
+last_open_sound = pool.play_stationary("sounds/"+tp.opentype+".ogg", false);
+}
+
+void travelcheck(travel_host@ host)
+{
+double px = host.player_x();
+double py = host.player_y();
+bool manual = host.manual_travel_requested();
+for(uint i=0; i<travelpoints.length(); i++)
+{
+travelpoint@ tp = travelpoints[i];
+if (@tp == null)
+continue;
+if (!(tp.minx<=px and tp.maxx>=px and tp.miny<=py and tp.maxy>=py))
+continue;
+if (!tp.automatic and !manual)
+continue;
+if (tp.locked)
+continue;
+use_travelpoint(host, tp);
+return;
+}
+}
+
+void destroy_all_travelpoints(travel_host@ host)
+{
+sound_pool@ pool = host.travel_pool();
+for(uint i=0; i<travelpoints.length(); i++)
+{
+travelpoint@ tp = travelpoints[i];
+if (@tp == null)
+continue;
+if (@pool != null and tp.travsound >= 0)
+{
+pool.destroy_sound(tp.travsound);
+tp.travsound = -1;
+}
+}
+sound_pool@ opens = host.open_pool();
+if (@opens != null and last_open_sound >= 0)
+{
+opens.destroy_sound(last_open_sound);
+last_open_sound = -1;
+}
+travelpoints.resize(0);
+}
+
+bool door_at(int x, int y)
+{
+for (uint i = 0; i < travelpoints.length(); i++)
+{
+travelpoint@ tp = travelpoints[i];
+if (@tp == null)
+continue;
+if (tp.minx <= x && tp.maxx >= x && tp.miny <= y && tp.maxy >= y)
+return true;
+}
+return false;
+}

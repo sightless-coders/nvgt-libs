@@ -1,0 +1,225 @@
+// door_selftest.nvgt - headless checks for the travel points.
+// Run with: nvgt -I include tests/door_selftest.nvgt
+// The pools record instead of playing, and the host stands in for a game, so this runs with
+// no audio device and no map files.
+#include "../include/collider.nvgt"
+#include "../include/door.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok) {
+	if (ok) print("PASS " + name);
+	else { print("FAIL " + name); failures++; }
+}
+
+class recording_pool : sound_pool {
+	recording_pool() { super(100); }
+	int next_id = 1;
+	int play2d_calls = 0;
+	int stationary_calls = 0;
+	int destroy_calls = 0;
+	int destroys_of_nothing = 0;
+	string last_file = "";
+	string order = "";
+	array<int> live;
+
+	int play_2d(string filename, float listener_x, float listener_y, float sound_x, float sound_y, bool looping, bool persistent = false) {
+		play2d_calls++;
+		last_file = filename;
+		int id = next_id++;
+		live.insert_last(id);
+		return id;
+	}
+
+	int play_stationary(string filename, bool looping, bool persistent = false) {
+		stationary_calls++;
+		last_file = filename;
+		order += "O";
+		int id = next_id++;
+		live.insert_last(id);
+		return id;
+	}
+
+	bool destroy_sound(int slot) {
+		destroy_calls++;
+		order += "D";
+		int at = live.find(slot);
+		if (at < 0) { destroys_of_nothing++; return false; }
+		live.remove_at(at);
+		return true;
+	}
+
+	bool update_sound_2d(int slot, int x, int y) { return true; }
+	bool update_sound_range_2d(int slot, int left_range, int right_range, int backward_range, int forward_range) { return true; }
+}
+
+class test_host : travel_host {
+	recording_pool@ travel;
+	recording_pool@ opens;
+	double px = 0;
+	double py = 0;
+	string loaded_map = "";
+	int after_calls = 0;
+	bool manual = false;
+	int collider_calls = 0;
+	string collider_text = "";
+
+	test_host(recording_pool@ t, recording_pool@ o) { @travel = t; @opens = o; }
+
+	sound_pool@ travel_pool() { return travel; }
+	sound_pool@ open_pool() { return opens; }
+	double player_x() { return px; }
+	double player_y() { return py; }
+	void set_player_position(double x, double y) { px = x; py = y; }
+	void load_map(const string&in destmap) { loaded_map = destmap; }
+	void after_travel() { after_calls++; }
+	bool manual_travel_requested() { return manual; }
+	void spawn_locked_collider(double minx, double maxx, double miny, double maxy, const string&in text) {
+		collider_calls++;
+		collider_text = text;
+		spawn_collider(int(minx), int(maxx), int(miny), int(maxy), text);
+	}
+}
+
+// a host with no pools at all, to check the library needs nothing it is not given
+class bare_host : travel_host {
+	double px = 0;
+	double py = 0;
+	string loaded_map = "";
+	void set_player_position(double x, double y) { px = x; py = y; }
+	double player_x() { return px; }
+	double player_y() { return py; }
+	void load_map(const string&in destmap) { loaded_map = destmap; }
+}
+
+void main() {
+	recording_pool doors;
+	recording_pool opens;
+	test_host host(doors, opens);
+
+	// an automatic point
+	spawn_travelpoint(host, 2, 4, 2, 4, "cave", 10, 12, "you go down", "door", "enter", true, false);
+	check("the point was added", travelpoints.length() == 1);
+	check("the point has a looping sound", travelpoints[0].travsound >= 0);
+	check("the loop plays the point's sound", doors.play2d_calls == 1 && doors.last_file == "sounds/door.ogg");
+	check("the point is automatic", travelpoints[0].automatic);
+	check("door_at finds a tile inside", door_at(3, 3));
+	check("door_at finds a corner", door_at(2, 4));
+	check("door_at does not find a tile outside", !door_at(9, 9));
+
+	// standing outside does nothing
+	host.px = 9;
+	host.py = 9;
+	travelcheck(host);
+	check("a step outside the point travels nowhere", host.loaded_map == "");
+	check("the point is still there", travelpoints.length() == 1);
+
+	// walking in travels
+	host.px = 3;
+	host.py = 3;
+	travelcheck(host);
+	check("walking in moves the player to the destination x", host.px == 10);
+	check("walking in moves the player to the destination y", host.py == 12);
+	check("walking in loads the destination map", host.loaded_map == "cave");
+	check("the world is updated once after the travel", host.after_calls == 1);
+	check("the points are gone after a travel", travelpoints.length() == 0);
+	check("the loop sound was destroyed", doors.live.length() == 0);
+	check("nothing was destroyed that was never made", doors.destroys_of_nothing == 0);
+	check("the opening sound played", opens.stationary_calls == 1 && opens.last_file == "sounds/enter.ogg");
+	check("the opening sound is still playing after the travel", opens.live.length() == 1);
+	check("the opening sound was not cut off by the destroy", doors.order == "D");
+	check("the opening sound is remembered", last_open_sound >= 0);
+	check("door_at is false once the points are gone", !door_at(3, 3));
+
+	// destroying stops the opening sound too
+	destroy_all_travelpoints(host);
+	check("destroying stops the opening sound", opens.live.length() == 0);
+	check("nothing is remembered after a destroy", last_open_sound == -1);
+
+	// a manual point
+	spawn_travelpoint(host, 20, 22, 20, 22, "hall", 5, 6, "", "door", "enter", false, false);
+	host.px = 21;
+	host.py = 21;
+	host.loaded_map = "";
+	host.manual = false;
+	travelcheck(host);
+	check("a manual point waits without the key", host.loaded_map == "");
+	check("the manual point is still there", travelpoints.length() == 1);
+	host.manual = true;
+	travelcheck(host);
+	check("shift and enter uses the manual point", host.loaded_map == "hall");
+	check("the manual point moves the player", host.px == 5 && host.py == 6);
+	check("the manual point is gone after use", travelpoints.length() == 0);
+	host.manual = false;
+
+	// a manual point does not fire on the wrong tile
+	spawn_travelpoint(host, 30, 32, 30, 32, "cellar", 1, 1, "", "door", "enter", false, false);
+	host.px = 40;
+	host.py = 40;
+	host.manual = true;
+	host.loaded_map = "";
+	travelcheck(host);
+	check("a manual point outside the rectangle does nothing", host.loaded_map == "");
+	host.manual = false;
+	destroy_all_travelpoints(host);
+
+	// a locked point refuses and says why
+	clear_colliders();
+	spawn_travelpoint(host, 50, 52, 50, 52, "vault", 7, 7, "", "door", "enter", true, true, "The gate is shut.");
+	check("a locked point puts something in the way", host.collider_calls == 1 && colliders.length() == 1);
+	check("the thing in the way says why", host.collider_text == "The gate is shut.");
+	check("the collider carries the same words", colliders[0].interact_text == "The gate is shut.");
+	check("the collider covers the point", collider_index_at(51, 51) == 0);
+	check("door_at still knows the point", door_at(51, 51));
+	host.px = 51;
+	host.py = 51;
+	host.loaded_map = "";
+	travelcheck(host);
+	check("a locked point does not travel", host.loaded_map == "");
+	check("a locked point stays put", travelpoints.length() == 1);
+	check("a locked point leaves the player where they were", host.px == 51 && host.py == 51);
+	destroy_all_travelpoints(host);
+
+	// a locked point with no text says the default
+	clear_colliders();
+	spawn_travelpoint(host, 60, 61, 60, 61, "vault", 7, 7, "", "door", "enter", true, true);
+	check("a locked point with no text says Locked.", host.collider_text == "Locked.");
+	destroy_all_travelpoints(host);
+	clear_colliders();
+
+	// destroying several points
+	spawn_travelpoint(host, 70, 71, 70, 71, "a", 1, 1, "", "door", "enter", true, false);
+	spawn_travelpoint(host, 72, 73, 72, 73, "b", 1, 1, "", "door", "enter", true, false);
+	spawn_travelpoint(host, 74, 75, 74, 75, "c", 1, 1, "", "door", "enter", true, false);
+	check("three points made three sounds", doors.live.length() == 3);
+	destroy_all_travelpoints(host);
+	check("destroying clears every point", travelpoints.length() == 0);
+	check("destroying leaves no sound playing", doors.live.length() == 0);
+	check("every destroy hit a sound that existed", doors.destroys_of_nothing == 0);
+
+	// a point with no looping sound
+	int before_plays = doors.play2d_calls;
+	spawn_travelpoint(host, 80, 81, 80, 81, "d", 1, 1, "", "", "enter", true, false);
+	check("a point with no loop type makes no sound", doors.play2d_calls == before_plays);
+	check("a point with no loop type has no sound id", travelpoints[0].travsound == -1);
+	int before_destroys = doors.destroy_calls;
+	destroy_all_travelpoints(host);
+	check("destroying a silent point destroys nothing", doors.destroy_calls == before_destroys);
+
+	// a host with no pools at all
+	bare_host bare;
+	spawn_travelpoint(bare, 1, 2, 1, 2, "nowhere", 3, 4, "", "door", "enter", true, false);
+	check("a host with no pools can spawn a point", travelpoints.length() == 1);
+	check("a host with no pools makes no sound", travelpoints[0].travsound == -1);
+	bare.px = 1;
+	bare.py = 1;
+	travelcheck(bare);
+	check("a host with no pools can still travel", bare.loaded_map == "nowhere");
+	check("a host with no pools still moves the player", bare.px == 3 && bare.py == 4);
+	check("a host with no pools leaves no points", travelpoints.length() == 0);
+	check("a host with no pools leaves no open sound", last_open_sound == -1);
+	destroy_all_travelpoints(bare);
+
+	print(failures == 0 ? "ALL CHECKS PASSED" : (failures + " CHECK(S) FAILED"));
+	exit(failures);
+}
