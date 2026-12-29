@@ -18,7 +18,7 @@
  *
  *   void my_dlg_sound(const string&in file) { p.play_stationary(file, false); }
  *   void main() {
- *       dlg_sound = @my_dlg_sound;
+ *       @dlg_sound = @my_dlg_sound;
  *       dlg("Hello");
  *   }
  *

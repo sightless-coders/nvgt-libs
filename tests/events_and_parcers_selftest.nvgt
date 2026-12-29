@@ -1,0 +1,120 @@
+// events_and_parcers_selftest.nvgt - headless checks for the event system and its parser.
+// Run with: nvgt -I include tests/events_and_parcers_selftest.nvgt
+//
+// What is covered: the number parser, every comparison operator in an if condition, malformed and
+// unknown-variable conditions, loading an events file with CRLF and with plain LF endings, the
+// action list each event ends up with, the rule that an event whose condition failed is not
+// consumed, and re-arming.
+//
+// What is not covered, and cannot be from here: any sound. A plsound action plays through
+// sound_pool, which needs an audio device this machine does not have, so no test file here
+// contains a plsound line. The text actions are captured through the event_say hook instead of
+// being spoken, which is what the hook is for.
+#include "../include/events_and_parcers.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok) {
+	if (ok)
+		print("PASS " + name);
+	else {
+		print("FAIL " + name);
+		failures++;
+	}
+}
+
+string said = "";
+
+void test_say(const string&in text) {
+	said += text + "|";
+}
+
+void write_file(string path, string content) {
+	file f;
+	f.open(path, "wb");
+	f.write(content);
+	f.close();
+}
+
+void main() {
+	@event_say = @test_say;
+
+	// the number parser: what parse_double alone cannot tell you
+	double held;
+	check("a plain number parses", parse_number("5", held) and held == 5);
+	check("a negative decimal parses", parse_number("-3.5", held) and held == -3.5);
+	check("a leading plus parses", parse_number("+7", held) and held == 7);
+	check("text does not parse", !parse_number("abc", held));
+	check("nothing does not parse", !parse_number("", held));
+	check("two dots do not parse", !parse_number("1.2.3", held));
+	check("a trailing letter does not parse", !parse_number("12x", held));
+
+	// the comparison operators, which used to be equality only
+	set_variable("gold", 5);
+	check("equals holds", parse_if_condition("if gold=5"));
+	check("double equals holds", parse_if_condition("if gold==5"));
+	check("greater or equal holds at the boundary", parse_if_condition("if gold>=5"));
+	check("greater or equal fails above", !parse_if_condition("if gold>=6"));
+	check("greater fails at the boundary", !parse_if_condition("if gold>5"));
+	check("greater holds above it", parse_if_condition("if gold>4"));
+	check("less holds below", parse_if_condition("if gold<6"));
+	check("less fails at the boundary", !parse_if_condition("if gold<5"));
+	check("less or equal holds at the boundary", parse_if_condition("if gold<=5"));
+	check("not equal holds", parse_if_condition("if gold!=6"));
+	check("not equal fails when equal", !parse_if_condition("if gold!=5"));
+
+	// the variable name is no longer cut at the first equals sign
+	set_variable("gold", 5);
+	check("a two-character operator keeps the variable name", parse_if_condition("if gold>=5"));
+	// a variable actually called "gold>" must not be the one the condition reads: if it were,
+	// 2 >= 5 would be false, and it is 5 >= 5 that is being tested
+	set_variable("gold>", 2);
+	check("and it does not read a variable called gold>", parse_if_condition("if gold>=5"));
+
+	// a condition that cannot be understood is a failure, not a silent pass
+	check("a condition with no comparison fails", !parse_if_condition("if gold"));
+	check("a condition with a word for a value fails", !parse_if_condition("if gold=abc"));
+	check("an unknown variable fails", !parse_if_condition("if silver=1"));
+
+	// loading, with both line endings
+	write_file("tmp_events_crlf.txt", "// a comment\r\nevent:hello:result:text:Hello there.\r\ntext:Second line.\r\n\r\nevent:bye:result:text:Bye.\r\n");
+	write_file("tmp_events_lf.txt", "// a comment\nevent:hello:result:text:Hello there.\ntext:Second line.\n\nevent:bye:result:text:Bye.\n");
+
+	load_events("tmp_events_crlf.txt");
+	check("CRLF loads two events", events.length() == 2);
+	check("the first event has its result and one more action", events.length() > 0 and events[0].actions.length() == 2);
+	check("the event name is cut correctly", events.length() > 0 and events[0].evname == "hello");
+	check("the result action keeps its text", events.length() > 0 and events[0].actions[0] == "text:Hello there.");
+	load_events("tmp_events_lf.txt");
+	check("a plain LF file loads the same number of events", events.length() == 2);
+	check("and the same actions", events.length() > 1 and events[0].actions.length() == 2 and events[1].evname == "bye");
+
+	// triggering, and the event that is not consumed when its condition fails
+	write_file("tmp_events_cond.txt", "event:rich:result:if gold>=10\ntext:You are rich.\n");
+	load_events("tmp_events_cond.txt");
+	set_variable("gold", 5);
+	said = "";
+	check("an event whose condition fails does not run", !trigger_event("rich"));
+	check("and it says nothing", said == "");
+	check("and it is not consumed", !event_triggered("rich"));
+	set_variable("gold", 50);
+	check("once the condition holds it runs", trigger_event("rich"));
+	check("it says its line", said == "You are rich.|");
+	check("and now it is consumed", event_triggered("rich"));
+	said = "";
+	check("a second trigger does nothing", !trigger_event("rich"));
+	check("and says nothing again", said == "");
+
+	// re-arming
+	reset_event("rich");
+	check("reset_event re-arms one event", !event_triggered("rich"));
+	check("and it runs again", trigger_event("rich"));
+	reset_events();
+	check("reset_events re-arms them all", !event_triggered("rich"));
+
+	// an event that does not exist
+	check("an unknown event reports failure", !trigger_event("nosuchthing"));
+
+	print(failures == 0 ? "ALL CHECKS PASSED" : (failures + " CHECK(S) FAILED"));
+	exit(failures);
+}

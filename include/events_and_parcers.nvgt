@@ -1,0 +1,364 @@
+/* events_and_parcers.nvgt - an event system with a text-format script parser, for RPG-style games.
+ *
+ * An events file is a list of named events, each with a result action and then further action
+ * lines, all of them driven from plain text:
+ *
+ *     // a comment
+ *     event:arrive_village:result:text:You arrive in the village.
+ *     if gold>=5
+ *     text:You can afford a room.
+ *     plsound:1:door
+ *     wait:500
+ *
+ * Actions: `text:<message>` speaks it, `wait:<milliseconds>` waits, `plsound:1:<name>` plays
+ * sounds/<name>.ogg in place, `plsound:2:<name>:<x>:<y>` plays it at a position, and
+ * `if <variable><op><number>` gates everything after it, with `=`, `==`, `!=`, `>`, `<`, `>=`
+ * and `<=`.
+ *
+ * Needs NVGT's own sound_pool.nvgt and speech.nvgt. Speech goes through the `event_say` hook,
+ * which defaults to screen_reader_speak; a host with its own dialog or speak function wires it:
+ *
+ *     event_say = @my_say;
+ *
+ * The author of the original file is not recorded in it and is not invented here.
+ *
+ * NVGT - NonVisual Gaming Toolkit
+ * This software is provided "as-is", without any express or implied warranty.
+ */
+
+#include "sound_pool.nvgt"
+#include "speech.nvgt"
+
+/* A log line. Named evlog rather than log so a host with its own log() does not collide. */
+void evlog(const string&in text)
+{
+	print("LOG: " + text);
+}
+
+funcdef void event_say_fn(const string&in text);
+
+void event_default_say(const string&in text)
+{
+	screen_reader_speak(text, true);
+}
+
+event_say_fn@ event_say = @event_default_say;
+
+// --- Event class. Declared before the array that holds it: the array used to be above it. ---
+class event
+{
+	string evname;
+	string[] actions;
+	bool triggered;
+}
+
+// --- Globals ---
+event@[] events;
+dictionary variables;
+sound_pool pool;
+
+/* Where the listener is, for `plsound:2` actions. A game sets these as its player moves; they
+ * are 0,0 until it does. */
+float event_listener_x = 0;
+float event_listener_y = 0;
+
+// --- Variables the if conditions read ---
+void set_variable(const string&in name, double value)
+{
+	variables.set(name, value);
+}
+
+double get_variable(const string&in name, double fallback = 0)
+{
+	double held;
+	if (variables.get(name, held)) return held;
+	return fallback;
+}
+
+bool has_variable(const string&in name)
+{
+	return variables.exists(name);
+}
+
+void clear_variables()
+{
+	variables.delete_all();
+}
+
+/* Reads a number and says whether the text really was one. parse_double answers 0 for anything
+ * it cannot read, so a condition like `if gold=abc` used to compare against zero and pass or fail
+ * by accident. */
+bool parse_number(const string&in text, double&result)
+{
+	string t = text.trim_whitespace();
+	if (t.empty()) return false;
+	uint i = 0;
+	if (t[0] == '-' or t[0] == '+') i = 1;
+	bool digits = false;
+	bool dot = false;
+	for (; i < t.length(); i++)
+	{
+		if (t[i] >= '0' and t[i] <= '9') { digits = true; continue; }
+		if (t[i] == '.' and !dot) { dot = true; continue; }
+		return false;
+	}
+	if (!digits) return false;
+	// parse_double does not accept a leading plus, so it is dropped before the conversion
+	if (t[0] == '+') t = t.substr(1);
+	result = parse_double(t);
+	return true;
+}
+
+// --- Load events from file ---
+/* read_line handles both line endings, which read_until("\r\n") did not: a file saved with plain
+ * LF came back as a single line. The loop cannot fail to advance either, which the old inner loop
+ * could: it skipped blank and comment lines without any guard against reading the same place for
+ * ever. */
+void load_events(const string&in filename)
+{
+	events.resize(0);
+	file f;
+	if (!f.open(filename, "r"))
+	{
+		evlog("Failed to open event file: " + filename);
+		return;
+	}
+	event@ current = null;
+	while (!f.eof)
+	{
+		string line = f.read_line().trim_whitespace();
+		if (line.length() == 0 or line.starts_with("//")) continue;
+		if (line.starts_with("event:"))
+		{
+			int pos = line.find(":result:");
+			if (pos == -1)
+			{
+				evlog("Malformed event line: " + line);
+				@current = null;
+				continue;
+			}
+			@current = @event();
+			current.evname = line.substr(6, pos - 6).trim_whitespace();
+			current.actions.insert_last(line.substr(pos + ":result:".length()).trim_whitespace());
+			current.triggered = false;
+			events.insert_last(@current);
+			continue;
+		}
+		if (@current is null)
+		{
+			evlog("Action line before any event: " + line);
+			continue;
+		}
+		current.actions.insert_last(line);
+	}
+	f.close();
+	evlog("Loaded " + string(events.length()) + " events from " + filename + ".");
+}
+
+// --- Trigger an event ---
+/* True when the event ran. An event is only consumed when it ran: it used to be marked triggered
+ * even when a condition inside it failed, so an event whose `if` was not met could never fire
+ * later, which is the opposite of what an if is for. */
+bool trigger_event(const string&in evname)
+{
+	for (uint i = 0; i < events.length(); i++)
+	{
+		if (events[i].evname != evname or events[i].triggered) continue;
+		if (!process_event(events[i])) return false;
+		events[i].triggered = true;
+		return true;
+	}
+	evlog("Event not found or already triggered: " + evname);
+	return false;
+}
+
+// --- Process event actions ---
+bool process_event(event@ ev)
+{
+	for (uint i = 0; i < ev.actions.length(); i++)
+	{
+		string action = ev.actions[i];
+
+		if (action.starts_with("if "))
+		{
+			if (!parse_if_condition(action))
+				return false; // the condition was not met, so nothing after it runs
+		}
+		else if (action.starts_with("wait:"))
+		{
+			parse_wait(action);
+		}
+		else if (action.starts_with("text:"))
+		{
+			parse_text(action);
+		}
+		else if (action.starts_with("plsound:"))
+		{
+			parse_plsound(action);
+		}
+		else
+		{
+			evlog("Unknown command: " + action);
+		}
+	}
+	return true;
+}
+
+// --- Parse Wait ---
+void parse_wait(const string&in line)
+{
+	string number = line.substr(5).trim_whitespace();
+	double ms;
+	if (!parse_number(number, ms))
+	{
+		evlog("Malformed wait: " + line);
+		return;
+	}
+	wait(ms);
+}
+
+// --- Parse Text ---
+void parse_text(const string&in line)
+{
+	event_say(line.substr(5).trim_whitespace());
+}
+
+// --- Parse Play Sound ---
+void parse_plsound(const string&in line)
+{
+	string rest = line.substr(8).trim_whitespace();
+
+	if (!rest.starts_with("snd:"))
+	{
+		evlog("Malformed plsound line: " + line);
+		return;
+	}
+
+	rest = rest.substr(4).trim_whitespace();
+
+	int pos = rest.find(":");
+	if (pos == -1)
+	{
+		evlog("Malformed plsound line: " + line);
+		return;
+	}
+
+	string type = rest.substr(0, pos).trim_whitespace();
+	string tail = rest.substr(pos + 1).trim_whitespace();
+
+	if (type == "1")
+	{
+		play_stationary_sound(tail);
+	}
+	else if (type == "2")
+	{
+		string[]@ parts = tail.split(":", false);
+		if (parts.length() < 3)
+		{
+			evlog("Malformed 2D plsound line: " + line);
+			return;
+		}
+
+		double x;
+		double y;
+		if (!parse_number(parts[1].trim_whitespace(), x) or !parse_number(parts[2].trim_whitespace(), y))
+		{
+			evlog("Malformed 2D plsound position: " + line);
+			return;
+		}
+
+		play_2d_sound(parts[0].trim_whitespace(), x, y);
+	}
+	else
+	{
+		evlog("Unknown plsound type: " + type);
+	}
+}
+
+/* The pool's own calls make and own the item. The old versions built a sound_pool_item by hand,
+ * added it to the pool and never freed it, so every sound leaked an item for the rest of the
+ * game. */
+void play_stationary_sound(const string&in name)
+{
+	pool.play_stationary("sounds/" + name + ".ogg", false);
+}
+
+void play_2d_sound(const string&in name, double x, double y)
+{
+	pool.play_2d("sounds/" + name + ".ogg", event_listener_x, event_listener_y, float(x), float(y), false);
+}
+
+// --- Parse If Condition ---
+/* The operator is found before the variable name is cut, so `gold>=5` is `gold`, `>=`, `5`. It
+ * used to take the first `=` and call the variable `gold>`, and it only ever tested equality.
+ * A malformed condition is now a logged failure, not a silent pass: a typo used to run the block
+ * as if the condition had held. */
+bool parse_if_condition(const string&in line)
+{
+	string rest = line.substr(3).trim_whitespace(); // remove "if "
+
+	string[] operators = {">=", "<=", "!=", "==", ">", "<", "="};
+	string op = "";
+	int pos = -1;
+	for (uint i = 0; i < operators.length(); i++)
+	{
+		int found = rest.find(operators[i]);
+		if (found != -1 and (pos == -1 or found < pos))
+		{
+			pos = found;
+			op = operators[i];
+		}
+	}
+
+	if (pos == -1)
+	{
+		evlog("Malformed if condition, no comparison: " + rest);
+		return false;
+	}
+
+	string varname = rest.substr(0, pos).trim_whitespace();
+	string value = rest.substr(pos + op.length()).trim_whitespace();
+
+	double expected;
+	if (!parse_number(value, expected))
+	{
+		evlog("Malformed if value: " + value);
+		return false;
+	}
+
+	double current;
+	if (!variables.get(varname, current))
+	{
+		evlog("Unknown variable in if check: " + varname);
+		return false;
+	}
+
+	if (op == "=" or op == "==") return current == expected;
+	if (op == "!=") return current != expected;
+	if (op == ">") return current > expected;
+	if (op == "<") return current < expected;
+	if (op == ">=") return current >= expected;
+	return current <= expected; // "<="
+}
+
+// --- Re-arming events ---
+/* There was no way back from triggered: every event was single-use for the life of the process,
+ * with nothing to say so. */
+void reset_event(const string&in evname)
+{
+	for (uint i = 0; i < events.length(); i++)
+		if (events[i].evname == evname) events[i].triggered = false;
+}
+
+void reset_events()
+{
+	for (uint i = 0; i < events.length(); i++)
+		events[i].triggered = false;
+}
+
+bool event_triggered(const string&in evname)
+{
+	for (uint i = 0; i < events.length(); i++)
+		if (events[i].evname == evname) return events[i].triggered;
+	return false;
+}

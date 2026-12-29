@@ -36,7 +36,7 @@ LICENSE) with the credits above kept intact.
 ```
 include/            one .nvgt per CAEpy .py module, plus achievement, audioutils, cards,
                     collider,
-                    dice, dlg_seens, door, downloader,
+                    dice, dlg_seens, door, downloader, events_and_parcers,
                     game_object, hazard, map, music_system, scoreboard, wall_tones,
                     weapons, weapons_simple and game_skeleton
 examples/sound_maze/ a small playable game built on the framework
@@ -262,7 +262,7 @@ void my_dlg_sound(const string&in file) {
 }
 
 void main() {
-	dlg_sound = @my_dlg_sound;
+	@dlg_sound = @my_dlg_sound;
 	dlg("Saved. Press c to copy this message.");
 	mdlg("Line one\r\nLine two\r\nLine three");
 }
@@ -356,6 +356,70 @@ between them, and the whole status mapping. It cannot cover a real download, the
 or the beeps: a real download needs a network and a server, and creating a sound needs an audio
 device. The http class is never given a URL in the test, which is why the status mapping is a
 pure function.
+
+## events_and_parcers
+
+An event system with a text-format script parser, for RPG-style games: named events in a file, each
+with actions and an optional condition.
+
+```
+// a comment
+event:arrive_village:result:text:You arrive in the village.
+if gold>=5
+text:You can afford a room.
+wait:500
+```
+
+- `load_events(filename)`: reads the file. `event:<name>:result:<action>` starts an event and the
+  lines after it are its further actions.
+- Actions: `text:<message>` speaks it, `wait:<milliseconds>`, `plsound:1:<name>` plays
+  `sounds/<name>.ogg` in place, `plsound:2:<name>:<x>:<y>` plays it at a position (the listener is
+  `event_listener_x` / `event_listener_y`, which a game sets as the player moves), and
+  `if <variable><op><number>` gates everything after it with `=`, `==`, `!=`, `>`, `<`, `>=`, `<=`.
+- `trigger_event(name)` returns true when the event ran. An event is consumed only when it ran, so
+  one whose condition was false can fire later once the condition holds.
+- `set_variable`, `get_variable`, `has_variable`, `clear_variables`: the variables the conditions
+  read.
+- `reset_event(name)` and `reset_events()`: re-arm. Without them every event was single-use for the
+  life of the process, with nothing saying so.
+- `event_triggered(name)`, `event_count()`.
+- `parse_number(text, result)`, `parse_if_condition(line)`: the parser on its own.
+
+Speech goes through the `event_say` hook, which defaults to `screen_reader_speak`, so a host with
+its own dialog layer or speak function wires it in one line: `@event_say = @my_say;`. It needs
+NVGT's own `sound_pool.nvgt` and `speech.nvgt`, which it includes.
+
+What changed from the copy that arrived, and why the original could not build:
+
+- `register_variables()` set `gold`, `level` and `xp`, none of which the file declared. Those are an
+  RPG's variables, not a library's, so there is `set_variable(name, value)` and the host registers
+  its own.
+- `event@[] events(0);` sat above the `class event` it needs. The class comes first now.
+- It used `.trim()`, `.begins_with()`, `.insertLast()`, `string_split` and `file.reached_end`, and
+  included `dlg.nvgt`. None of those exist in this NVGT build: the names here are
+  `trim_whitespace`, `starts_with`, `insert_last`, `split` and `file.eof`, and there is no
+  `dlg.nvgt` in the includes, so the text action speaks through the hook instead.
+- `parse_if_condition` took the first `=` and nothing else, so `gold>=5` read a variable called
+  `gold>`, only equality could be tested, and a malformed condition returned true. It finds the
+  operator first, handles all six, and a condition it cannot understand is logged and fails rather
+  than running the block.
+- `parse_double` answers 0 for text, so `if gold=abc` compared against zero. `parse_number` says
+  whether the text was a number, and a bad value fails the condition.
+- An event whose condition failed was marked triggered anyway, so it could never fire later. It is
+  consumed only when it ran.
+- `read_until("\r\n", true)` split only CRLF, so a file with plain LF endings read as one line. It
+  reads with `read_line`, which takes both, and the loop cannot fail to advance, which the old
+  inner loop could on a trailing blank line.
+- `play_stationary_sound` and `play_2d_sound` built a `sound_pool_item` by hand, added it to the
+  pool and never freed it, so every sound leaked an item. They use the pool's own calls, which own
+  what they make.
+- There was no way to reset `triggered`. `reset_event` and `reset_events` do that now.
+
+`tests/events_and_parcers_selftest.nvgt` covers the number parser, every operator, malformed and
+unknown-variable conditions, loading a file with both line endings, the action list each event gets,
+the rule that a failed condition does not consume the event, and re-arming. It does not cover
+sound: a `plsound` action needs an audio device this machine does not have, so no test file here
+has one, and the text actions are captured through the hook rather than spoken.
 
 ## dice
 
