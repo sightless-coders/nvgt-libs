@@ -1,0 +1,161 @@
+/* nvgt_midi demo - hear whether the MIDI plugin works on this machine.
+ *
+ * Run it from this folder, or hand it the two files:
+ *
+ *     nvgt demo.nvgt
+ *     nvgt demo.nvgt ..\soundfonts\GeneralUser-GS.sf2 demo.mid
+ *
+ * Three stages, each announced before it starts:
+ *
+ *   1. a live C major arpeggio through note_on and note_off on the first channel (piano)
+ *   2. demo.mid played by the plugin's own MIDI player: piano melody, string chords,
+ *      a bass line and a hi-hat, sixteen seconds
+ *   3. the same file again with the chord channel locked to a violin. The file asks that
+ *      channel for strings, so a violin in place of the strings is the override working.
+ *
+ * Everything it needs is in this folder and the soundfonts folder beside it. It is a
+ * console program: the text says which stage is running, the sound says whether the
+ * plugin works. Nothing here is worth hearing through a laptop speaker at full volume.
+ */
+#pragma plugin nvgt_midi
+#pragma console
+
+const string SOUNDFONT_NAME = "GeneralUser-GS.sf2";
+const string MIDI_NAME = "demo.mid";
+
+void say(const string&in text) {
+	cout << text + "\n";
+}
+
+// The stage lines are spoken as well as printed: the point of the demo is what comes out of the
+// speakers, and a console is easy to miss while a screen reader is talking.
+void stage(const string&in text) {
+	say(text);
+	screen_reader_speak(text, true);
+}
+
+// The demo is run from wherever the player likes, so the two files are looked for by name
+// in the places they sit in this repository and then anywhere beside the script.
+string locate(const string&in name, string[]@ candidates) {
+	for (uint i = 0; i < candidates.length(); i++) {
+		if (file_exists(candidates[i])) return candidates[i];
+	}
+	string[]@ hits = find_files(name);
+	if (hits.length() > 0) return hits[0];
+	return "";
+}
+
+void main() {
+	string soundfont = "";
+	string midi_file = "";
+	if (ARGS.length() > 1) soundfont = ARGS[1];
+	if (ARGS.length() > 2) midi_file = ARGS[2];
+	if (soundfont == "") {
+		string[] places = {SOUNDFONT_NAME, "soundfonts/" + SOUNDFONT_NAME, "../soundfonts/" + SOUNDFONT_NAME, "plugin/nvgt_midi/soundfonts/" + SOUNDFONT_NAME};
+		soundfont = locate(SOUNDFONT_NAME, places);
+	}
+	if (midi_file == "") {
+		string[] places = {MIDI_NAME, "demo/" + MIDI_NAME, "../demo/" + MIDI_NAME};
+		midi_file = locate(MIDI_NAME, places);
+	}
+	if (soundfont == "") {
+		string[]@ found = find_files("*.sf2");
+		if (found.length() > 0) soundfont = found[0];
+	}
+	if (midi_file == "") {
+		string[]@ found = find_files("*.mid");
+		if (found.length() > 0) midi_file = found[0];
+	}
+	if (soundfont == "") {
+		say("No .sf2 soundfont found. Pass one as the first argument:");
+		say("    nvgt demo.nvgt <soundfont.sf2> [file.mid]");
+		return;
+	}
+	if (midi_file == "") {
+		say("No .mid file found. Pass one as the second argument:");
+		say("    nvgt demo.nvgt \"" + soundfont + "\" <file.mid>");
+		return;
+	}
+	say("Soundfont: " + soundfont);
+	say("MIDI file: " + midi_file);
+
+	midi_synth@ synth = midi_synth();
+	if (synth is null) {
+		say("The plugin did not load, so no synth was created.");
+		say("Check that nvgt_midi.dll is in NVGT's lib folder, next to nvgt.exe.");
+		return;
+	}
+
+	int sf = synth.load_soundfont(soundfont, true);
+	if (sf < 0) {
+		say("The soundfont did not load: " + soundfont);
+		say("This build of FluidSynth has no libsndfile in it, so it reads uncompressed .sf2 banks only.");
+		say("An .sf3 bank will not load here, whatever its size or licence.");
+		return;
+	}
+	say("Soundfont loaded, id " + sf + ", " + synth.soundfont_count + " bank(s) in the synth.");
+
+	if (!synth.attach_to_endpoint()) {
+		say("The synth could not be attached to the audio output.");
+		return;
+	}
+	say("Attached to the default audio output.");
+
+	// --- stage 1: live notes, no file involved ---
+	stage("Stage 1 of 3: a C major arpeggio, four live notes on the first channel.");
+	if (synth.program_select(0, sf, 0, 0) < 0)
+		say("Bank 0 program 0 is missing from this bank, so the arpeggio may be silent.");
+	int[] notes = {60, 64, 67, 72};
+	for (uint i = 0; i < notes.length(); i++) {
+		synth.note_on(0, notes[i], 100);
+		wait(260);
+		synth.note_off(0, notes[i]);
+		wait(60);
+	}
+	synth.all_notes_off();
+	wait(400);
+
+	// --- stage 2: the file as written ---
+	stage("Stage 2 of 3: " + midi_file + " as written.");
+	if (!synth.load_midi(midi_file, true, true)) {
+		say("The MIDI file did not load: " + midi_file);
+		return;
+	}
+	int total = synth.total_ticks;
+	say("Playing, " + total + " ticks, " + synth.bpm + " bpm, " + synth.total_time_seconds_estimate + " seconds.");
+	int waited = 0;
+	while (synth.player_status != MIDI_PLAYER_DONE) {
+		wait(500);
+		waited += 500;
+		if (waited % 4000 == 0 and total > 0)
+			say("  " + (synth.current_tick * 100 / total) + " percent, " + synth.active_voice_count + " voices");
+		if (waited > 120000) {
+			say("Two minutes and it has not finished, so it is stopping here.");
+			synth.stop_midi();
+			break;
+		}
+	}
+	say("File finished.");
+	wait(500);
+
+	// --- stage 3: the override ---
+	stage("Stage 3 of 3: the same file with the chord channel locked to a violin.");
+	say("The file asks that channel for strings. A violin instead of strings means the override held.");
+	synth.set_channel_override(1, 0, 40);
+	if (!synth.load_midi(midi_file, true, true)) {
+		say("The MIDI file did not load the second time: " + midi_file);
+		return;
+	}
+	wait(6000);
+	synth.stop_midi();
+	synth.all_sounds_off();
+	synth.clear_all_channel_overrides();
+
+	// --- done ---
+	synth.clear_midi();
+	synth.unload_soundfont(sf, true);
+	@synth = null;
+	stage("Done.");
+	say("A piano arpeggio, then a sixteen second tune, then the same tune with a violin on the");
+	say("chords: if you heard all three, the plugin, the soundfont and the file all work here.");
+}

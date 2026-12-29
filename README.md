@@ -47,6 +47,7 @@ include/            one .nvgt per CAEpy .py module, plus achievement, audioutils
 examples/sound_maze/ a small playable game built on the framework
 examples/game_skeleton/ the skeleton game, with its sounds
 tests/              headless checks, one selftest per library
+plugin/nvgt_midi/   Sam Tupy's MIDI plugin, with a shippable General MIDI soundfont and a demo
 ```
 
 ## Module map
@@ -1702,3 +1703,34 @@ What it can check on a machine with no audio: 13 checks. What it cannot: loading
 wav, because BASS cannot create a stream without a device. That one is reported as a SKIP with the
 reason, not quietly passed, and the same call fails for an ogg and for the engine's own class,
 which reports "failed to initialize sound engine device".
+
+## nvgt_midi: MIDI files, live notes and a soundfont you can ship
+
+`plugin/nvgt_midi/` is Sam Tupy's MIDI plugin rather than a port: FluidSynth under it, a MIDI file
+player, `note_on`/`note_off`, a tick sequencer, per-channel instrument overrides and MIDI keyboard
+input. Two things were missing before a game could use it, and both are there now. Its own README
+has the details; this is the short version.
+
+The soundfont is **GeneralUser GS 2.0.3** by S. Christian Collins: 128 General MIDI programs, 13
+drum kits, 32 MB, under a licence that says in so many words that it may be used in your software
+projects and redistributed with its licence file. That licence also records, in the author's own
+words, that he cannot be certain where every sample came from. The paragraph is quoted in the
+folder's README so it is not discovered after a game ships.
+
+The other thing missing was a way to know it works. `plugin/nvgt_midi/demo/demo.nvgt` runs three
+stages and announces each: a live arpeggio, a sixteen second MIDI file written for this repository,
+and the same file again with the chord channel locked to a violin, so the channel override is
+audible rather than merely present.
+
+Two findings from putting it together, both in the folder's README:
+
+- `nvgt_midi.dll` has FluidSynth 2.5.2 compiled into it and loads no FluidSynth DLL, so the
+  `libfluidsynth-3.dll` beside it in Sam's release is not needed by this build.
+- That build carries no libsndfile, so an **.sf3** bank will not load. Banks have to be
+  uncompressed .sf2. This is why the soundfont here is GeneralUser GS and not the smaller
+  MIT-licensed FluidR3Mono, which is only published as .sf3.
+
+Nobody has heard this play. The machine that prepared it has no audio device: the bank was parsed
+and checked, the demo was compiled with NVGT 0.90.0-dev against a stub of the plugin's registered
+API, and the DLL's imports and build strings were read. The first real run is on Windows with a
+sound card.
