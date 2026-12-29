@@ -34,8 +34,10 @@ LICENSE) with the credits above kept intact.
 ## What is in the box
 
 ```
-include/            one .nvgt per CAEpy .py module, plus cards, collider, dice, door and hazard
+include/            one .nvgt per CAEpy .py module, plus cards, collider, dice, door, hazard
+                    and game_skeleton
 examples/sound_maze/ a small playable game built on the framework
+examples/game_skeleton/ the skeleton game, with its sounds
 tests/              headless checks, one selftest per library
 ```
 
@@ -372,6 +374,56 @@ void main() {
 on the rectangle while the player moves, a kill happening exactly once, a switched-off hazard
 not killing, moving a hazard, the default death sequence in its original order, and destroying
 everything without leaving a sound behind. It runs headless in CI with the others.
+
+## game_skeleton: a game to start your own from
+
+A small side-scrolling audio game, and the place to start if you want to build one. It has a
+menu, a player with gravity and a jump you can use a few times before you land, a camera that
+follows and stops at the level edge, two levels, items to pick up, enemies that cost health, a
+pit to fall in, lava that kills, a door to the next level, positional sound, and solid ground.
+Everything speaks and everything is a key.
+
+It is also how the libraries fit together: the solid blocks in a level are `collider.nvgt`, the
+way from level 1 to level 2 is `door.nvgt`, the lava is `hazard.nvgt`, everything you hear is
+`sound_pool.nvgt` placed where it is in the level, and the title menu is NVGT's own `menu.nvgt`.
+
+Run it from the repository root:
+
+    nvgt examples/game_skeleton/skeleton.nvgt
+
+The game is `include/game_skeleton.nvgt`; the file in the examples folder only gives it a sound
+pool and a `main()`, so the whole game can be included by a test or by your own script.
+
+**What to change first, in order:**
+
+1. `load_level_1()` and `load_level_2()`: the ground, the platforms, the items, the enemies, the
+   lava and the door. Every level is a few calls; add a solid, add an item, add an enemy.
+2. `walk_speed`, `jump_speed`, `gravity` and `step_seconds` at the top of the file, for how it
+   feels.
+3. `handle_input()` for the keys, `check_item_collisions()` and `check_enemy_collisions()` for
+   what picking something up and touching something does.
+4. `say()` and `play_at()` for how it talks and how it sounds.
+
+**Keys:** left and right or A and D walk, up, W or space jumps, F1 reads the controls, F2 reads
+your health, your score, what is left and where you are, R starts the level again, 1 and 2 load a
+level, escape goes back to the menu.
+
+**About the menu.** It is NVGT's `menu` class, with wrap, first letter navigation, and the click,
+select, wrap and edge sounds, Play Game and Exit Game, and a spoken welcome. Two things about it:
+
+- NVGT's menu does first letter navigation itself (`first_letter_nav`, on by default), so there
+  is nothing to fake there.
+- It has no `sidescroll` setting. The original menu set one; this NVGT build's `menu` has no such
+  flag, so the skeleton does not set one. If you want sideways scrolling in a menu, that is a
+  change to make in your own copy.
+
+Play Game runs level 1, escape goes back to the menu, and Exit Game leaves the loop and returns
+from `start_game()`.
+
+`tests/game_skeleton_selftest.nvgt` runs it without a keyboard, a window or an audio device: the
+gravity and the jump arc, the jump cap, walls, the camera stopping at the edges, picking things
+up, an enemy costing health once per cooldown, the door changing level, a pit costing health, the
+lava killing, and a jump playing its sound through a pool that records instead of playing.
 
 ## Building
 

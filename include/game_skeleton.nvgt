@@ -1,0 +1,546 @@
+/*
+game_skeleton.nvgt - a small side-scrolling audio game to start your own from.
+
+It already has the parts every one of these needs: a menu, a player with gravity and a jump you
+can use a few times before you land, a camera that follows and stops at the level edge, two
+levels, items to pick up, enemies that cost health, a pit to fall in, lava that kills, a door to
+the next level, positional sound, and solid ground. Everything speaks and everything is a key.
+
+It is built out of the other libraries in this repository, which is also how they fit together:
+  collider.nvgt   every solid block in a level
+  door.nvgt       the way from level 1 to level 2
+  hazard.nvgt     the lava in level 2
+  sound_pool.nvgt everything you hear, placed where it is in the level
+and NVGT's own menu.nvgt for the title menu.
+
+Where to start changing things:
+  load_level_1(), load_level_2()   the levels: the ground, the platforms, the items, the enemies
+  setup_menu()                     the title menu
+  handle_input()                   the keys
+  update_player()                  how it feels: walk_speed, jump_speed, gravity, step_seconds
+  check_item_collisions()          what picking something up does
+  check_enemy_collisions()         what touching an enemy does
+  say() and play_at()            how it talks, and how it sounds
+
+Run it with examples/game_skeleton/game_skeleton.nvgt.
+
+MIT, like the rest of this repository.
+*/
+#include "collider.nvgt"
+#include "door.nvgt"
+#include "hazard.nvgt"
+#include "menu.nvgt"
+#include "sound_pool.nvgt"
+
+// ---- the player, as the original skeleton had it ----
+vector me;
+vector camera;
+int walk_timer = 0;
+int jump_timer = 0;
+int fall_timer = 0;
+int rise_timer = 0;
+bool is_jumping = false;
+bool is_falling = false;
+bool is_rising = false;
+int jump_count = 0;
+int max_jumps = 5;          // a level sets this; level 2 gives you two
+
+// ---- how it feels: change these numbers first ----
+double vel_x = 0;
+double vel_y = 0;
+double walk_speed = 220;    // units per second
+double jump_speed = 620;    // how hard one jump pushes up
+double gravity = 1800;      // units per second per second
+double step_seconds = 0.016;
+int step_ms = 16;
+
+// ---- the level ----
+double level_width = 1600;
+double level_height = 600;
+double view_width = 800;
+double view_height = 600;
+double start_x = 60;
+double start_y = 480;
+int current_level = 1;
+
+// ---- the things in it ----
+class item
+{
+double x, y;
+string name;
+item(double ix, double iy, string iname)
+{
+x = ix;
+y = iy;
+name = iname;
+}
+}
+
+class enemy
+{
+double x, y, minx, maxx, dir, speed;
+string name;
+int damage;
+double cooldown;    // stops one enemy draining all your health in a second
+enemy(double ex, double ey, double eminx, double emaxx, string ename, double espeed = 70)
+{
+x = ex;
+y = ey;
+minx = eminx;
+maxx = emaxx;
+dir = 1;
+speed = espeed;
+name = ename;
+damage = 1;
+cooldown = 0;
+}
+
+void move()
+{
+x += dir * speed * step_seconds;
+if (x <= minx) { x = minx; dir = 1; }
+if (x >= maxx) { x = maxx; dir = -1; }
+if (cooldown > 0) cooldown -= step_seconds;
+}
+}
+
+item@[] items(0);
+enemy@[] enemies(0);
+
+// ---- the game's own state ----
+int health = 3;
+int max_health = 3;
+int score = 0;
+bool running = true;
+bool quiet = false;             // the tests turn speech off with this
+sound_pool@ p = null;           // positional audio; null means a silent build
+int move_dir = 0;               // what handle_input leaves for update_player: -1, 0 or 1
+bool want_jump = false;
+
+// the menu, as his file had it
+menu m;
+int menu_choice = 0;            // 1 is play, 2 is exit
+int play_id = -1;
+int exit_id = -1;
+
+// ---- talking and sounding ----
+// say() rather than speak(): NVGT's own form.nvgt already has a global speak, and the two collide.
+void say(string text)
+{
+if (quiet) return;
+screen_reader_speak(text, true);
+}
+
+// A sound at a place in the world, so the player hears where it is.
+void play_at(string sound, double x, double y, bool looping = false)
+{
+if (@p == null) return;
+p.play_2d(sound, float(me.x), float(me.y), float(x), float(y), looping);
+}
+
+// A sound with no place: your own footsteps, the level starting.
+void play_here(string sound)
+{
+if (@p == null) return;
+p.play_stationary(sound, false);
+}
+
+// ---- the world ----
+// Every collider is a solid block. That is what makes the ground solid and the walls stop you.
+bool solid_at(double x, double y)
+{
+return collider_index_at(int(x), int(y)) >= 0;
+}
+
+void add_solid(double minx, double maxx, double miny, double maxy)
+{
+spawn_collider(int(minx), int(maxx), int(miny), int(maxy), "");
+}
+
+double dabs(double v)
+{
+return v < 0 ? -v : v;
+}
+
+double clamp_d(double v, double low, double high)
+{
+if (v < low) return low;
+if (v > high) return high;
+return v;
+}
+
+// ---- the two libraries, wired to this game ----
+// door.nvgt asks for the sound pool, where the player is, and how to change level.
+class skeleton_door_host : travel_host
+{
+double dest_x = 0;
+double dest_y = 0;
+
+sound_pool@ travel_pool() { return p; }
+sound_pool@ open_pool() { return p; }
+double player_x() { return me.x; }
+double player_y() { return me.y; }
+
+// the door asks for a position before it asks for the map, so keep it until the level is built
+void set_player_position(double x, double y) { dest_x = x; dest_y = y; }
+void load_map(const string&in destmap) { load_level(parse_int(destmap)); me.x = dest_x; me.y = dest_y; update_camera(); }
+void after_travel() { update_camera(); }
+void spawn_locked_collider(double minx, double maxx, double miny, double maxy, const string&in text)
+{
+spawn_collider(int(minx), int(maxx), int(miny), int(maxy), text);
+}
+}
+
+// hazard.nvgt asks for the pool, the player and what a kill does.
+class skeleton_hazard_host : hazard_host
+{
+sound_pool@ pool() { return p; }
+double player_x() { return me.x; }
+double player_y() { return me.y; }
+void spawn_platform(double minx, double maxx, double miny, double maxy, const string&in kind)
+{
+spawn_collider(int(minx), int(maxx), int(miny), int(maxy), kind);
+}
+
+// the skeleton's death is instant instead of the default two sounds and their pauses
+void on_hazard(double minx, double maxx, double miny, double maxy, const string&in type)
+{
+hurt("The " + type + " got you.");
+}
+}
+
+skeleton_door_host door_bridge;
+skeleton_hazard_host hazard_bridge;
+
+// ---- setting up ----
+void init_game()
+{
+me.x = start_x;
+me.y = start_y;
+camera.x = 0;
+camera.y = 0;
+walk_timer = 0;
+jump_timer = 0;
+fall_timer = 0;
+rise_timer = 0;
+is_jumping = false;
+is_falling = false;
+is_rising = false;
+jump_count = 0;
+vel_x = 0;
+vel_y = 0;
+move_dir = 0;
+want_jump = false;
+update_camera();
+}
+
+void clear_level()
+{
+clear_colliders();
+destroy_all_travelpoints(door_bridge);
+destroy_all_hazards(hazard_bridge);
+items.resize(0);
+enemies.resize(0);
+}
+
+// ---- the keys ----
+void handle_input()
+{
+move_dir = 0;
+if (key_pressed(KEY_LEFT) or key_pressed(KEY_A)) move_dir = -1;
+if (key_pressed(KEY_RIGHT) or key_pressed(KEY_D)) move_dir = 1;
+if (key_pressed(KEY_UP) or key_pressed(KEY_W) or key_pressed(KEY_SPACE)) want_jump = true;
+
+if (key_pressed(KEY_F1)) help();
+if (key_pressed(KEY_F2)) status();
+if (key_pressed(KEY_R)) { load_level(current_level); }
+if (key_pressed(KEY_1)) load_level(1);
+if (key_pressed(KEY_2)) load_level(2);
+if (key_pressed(KEY_ESCAPE)) { running = false; say("Back to the menu."); }
+}
+
+void help()
+{
+say("Left and right walk, up or space jumps. You can jump " + max_jumps + " times before you land. "
++ "Walk into a coin to pick it up, and walk into the door at the end of level 1 to go on. "
++ "F1 says this, F2 says where you are and what you have, R starts the level again, 1 and 2 load a level, escape goes back to the menu.");
+}
+
+void status()
+{
+say("Level " + current_level + ", health " + health + " of " + max_health + ", " + score + " picked up, "
++ items.length() + " left on this level. You are at " + int(me.x) + ", " + int(me.y) + ".");
+}
+
+// ---- physics ----
+bool on_ground()
+{
+return solid_at(me.x, me.y);
+}
+
+void update_camera()
+{
+// Follow the player, and never show past the edge of the level.
+camera.x = clamp_d(me.x - view_width / 2, 0, level_width - view_width);
+camera.y = clamp_d(me.y - view_height / 2, 0, level_height - view_height);
+}
+
+void update_player()
+{
+// walking: a wall stops you instead of letting you through it
+vel_x = move_dir * walk_speed;
+if (vel_x != 0)
+{
+double next_x = me.x + vel_x * step_seconds;
+if (!solid_at(next_x, me.y - 1))
+me.x = clamp_d(next_x, 0, level_width);
+else
+vel_x = 0;
+walk_timer++;
+}
+else
+{
+walk_timer = 0;
+}
+
+// jumping: the ground gives you one, and you get max_jumps in the air before you land
+if (want_jump)
+{
+if (on_ground() or jump_count < max_jumps)
+{
+vel_y = -jump_speed;
+is_jumping = true;
+is_falling = false;
+jump_count++;
+play_here("sounds/blip.wav");
+}
+want_jump = false;
+}
+
+// gravity, then the floor
+vel_y += gravity * step_seconds;
+double next_y = me.y + vel_y * step_seconds;
+if (vel_y > 0)
+{
+// falling: land on the first solid block the feet go into
+int idx = collider_index_at(int(me.x), int(next_y));
+if (idx >= 0)
+{
+me.y = colliders[idx].miny;
+vel_y = 0;
+if (is_falling) play_here("sounds/step.wav");
+is_jumping = false;
+is_falling = false;
+is_rising = false;
+jump_count = 0;
+}
+else
+{
+me.y = next_y;
+is_falling = true;
+}
+}
+else
+{
+me.y = next_y;
+is_rising = true;
+}
+
+// a pit has no floor under it, so falling far enough ends the level for you
+if (me.y > level_height + 200)
+hurt("You fell in a pit.");
+
+update_camera();
+}
+
+void hurt(string why)
+{
+health--;
+play_here("sounds/hit.wav");
+if (health <= 0)
+{
+say(why + " That was your last health. The level starts again.");
+health = max_health;
+load_level(current_level);
+return;
+}
+say(why + " " + health + " health left.");
+me.x = start_x;
+me.y = start_y;
+vel_x = 0;
+vel_y = 0;
+jump_count = 0;
+update_camera();
+}
+
+// ---- what is in the level ----
+void check_item_collisions()
+{
+for (uint i = 0; i < items.length(); i++)
+{
+item@ it = items[i];
+if (@it == null) continue;
+if (dabs(me.x - it.x) > 30 or dabs(me.y - it.y) > 45) continue;
+play_at("sounds/menu_select.wav", it.x, it.y);
+score++;
+items.remove_at(i);
+say(it.name + ". " + items.length() + " left on this level.");
+return;
+}
+}
+
+void check_enemy_collisions()
+{
+for (uint i = 0; i < enemies.length(); i++)
+{
+enemy@ e = enemies[i];
+if (@e == null) continue;
+if (e.cooldown > 0) continue;
+if (dabs(me.x - e.x) > 25 or dabs(me.y - e.y) > 45) continue;
+e.cooldown = 1.5;
+play_at("sounds/hit.wav", e.x, e.y);
+hurt(e.name + " hit you.");
+return;
+}
+}
+
+void update_enemies()
+{
+for (uint i = 0; i < enemies.length(); i++)
+if (@enemies[i] != null) enemies[i].move();
+}
+
+// ---- the menu ----
+void setup_menu()
+{
+m.reset(true);
+m.sounds_prefix = "sounds/";
+m.click_sound = "menu_move.wav";
+m.select_sound = "menu_select.wav";
+m.wrap_sound = "menu_move.wav";
+m.edge_sound = "blip.wav";
+m.wrap = true;
+m.first_letter_nav = true;      // NVGT's menu does this itself
+m.focus_first_item = true;
+m.intro_text = "Welcome to the Audio Adventure!";
+play_id = m.add_item("Play Game", "play");
+exit_id = m.add_item("Exit Game", "exit");
+}
+
+void main_menu()
+{
+setup_menu();
+int chosen = m.run();
+if (chosen == play_id)
+{
+menu_choice = 1;
+return;
+}
+menu_choice = 2;
+}
+
+// ---- the loop ----
+void run_game()
+{
+running = true;
+init_game();
+load_level(1);
+while (running)
+{
+handle_input();
+update_player();
+check_item_collisions();
+check_enemy_collisions();
+update_enemies();
+travelcheck(door_bridge);
+hazardcheck(hazard_bridge);
+if (@p != null) p.update_listener_2d(float(me.x), float(me.y));
+wait(step_ms);
+}
+}
+
+// Menu, then a game, then the menu again, until Exit Game.
+void start_game()
+{
+while (true)
+{
+main_menu();
+if (menu_choice == 2)
+{
+say("Bye.");
+return;
+}
+run_game();
+}
+}
+
+// ---- the levels: this is the part to rewrite for your own game ----
+void load_level(int number)
+{
+if (number == 2) load_level_2();
+else load_level_1();
+}
+
+void load_level_1()
+{
+clear_level();
+current_level = 1;
+level_width = 1600;
+level_height = 600;
+start_x = 60;
+start_y = 480;
+max_jumps = 5;
+
+// the floor, and one platform to jump onto
+add_solid(0, 1599, 500, 560);
+add_solid(500, 700, 400, 440);
+
+// things to pick up
+items.insert_last(item(250, 480, "a coin"));
+items.insert_last(item(560, 380, "a gem"));
+items.insert_last(item(900, 480, "a coin"));
+
+// one enemy, walking up and down the right end
+enemies.insert_last(enemy(1100, 480, 1000, 1400, "a slime"));
+
+// the door to level 2, on the floor at the far right: walk into it
+spawn_travelpoint(door_bridge, 1450, 1599, 400, 560, "2", 60, 480, "", "door", "enter", true, false);
+
+init_game();
+play_here("sounds/beacon.wav");
+say("Level 1. " + items.length() + " things to pick up, and a door at the far right. Press F1 for the keys.");
+}
+
+void load_level_2()
+{
+clear_level();
+current_level = 2;
+level_width = 1900;
+level_height = 600;
+start_x = 60;
+start_y = 480;
+max_jumps = 2;
+
+// the floor in pieces, with pits between them
+add_solid(0, 400, 500, 560);
+add_solid(520, 900, 500, 560);
+add_solid(1020, 1400, 500, 560);
+add_solid(1520, 1899, 500, 560);
+add_solid(700, 800, 380, 420);
+
+items.insert_last(item(200, 480, "a coin"));
+items.insert_last(item(760, 360, "a gem"));
+items.insert_last(item(1300, 480, "a coin"));
+items.insert_last(item(1700, 480, "a key"));
+
+// two enemies that move: the first is fast, the second guards the far side
+enemies.insert_last(enemy(700, 480, 560, 880, "a bat", 140));
+enemies.insert_last(enemy(1700, 480, 1540, 1860, "a slime", 90));
+
+// lava on the middle piece of floor: this is hazard.nvgt, and it kills on entry
+spawn_hazard(hazard_bridge, 1150, 1250, 480, 500, "lava");
+
+init_game();
+play_here("sounds/beacon.wav");
+say("Level 2. Pits this time, lava in the middle, and two of them move. You can jump " + max_jumps + " times before you land.");
+}

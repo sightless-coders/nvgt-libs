@@ -1,0 +1,191 @@
+// game_skeleton_selftest.nvgt - headless checks for the skeleton game.
+// Run with: nvgt -I include tests/game_skeleton_selftest.nvgt
+// It runs the physics, the pickups, the enemies, the pits, the door and the lava without a
+// keyboard, a window or an audio device: speech is off and the sound pool is left null until the
+// one check that needs it.
+#include "../include/game_skeleton.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok) {
+	if (ok) print("PASS " + name);
+	else { print("FAIL " + name); failures++; }
+}
+
+class recording_pool : sound_pool {
+	recording_pool() { super(100); }
+	int stationary_calls = 0;
+	string last_file = "";
+	int play_stationary(string filename, bool looping, bool persistent = false) {
+		stationary_calls++;
+		last_file = filename;
+		return 0;
+	}
+	int play_2d(string filename, float lx, float ly, float sx, float sy, bool looping, bool persistent = false) {
+		stationary_calls++;
+		last_file = filename;
+		return 0;
+	}
+}
+
+void settle() {
+	for (int i = 0; i < 60; i++) update_player();
+}
+
+void main() {
+	quiet = true;
+	@p = null;
+
+	// level 1
+	load_level(1);
+	check("level 1 loads", current_level == 1);
+	check("level 1 has ground", colliders.length() >= 2);
+	check("level 1 has three things to pick up", items.length() == 3);
+	check("level 1 has one enemy", enemies.length() == 1);
+	check("level 1 has a door", travelpoints.length() == 1);
+	check("level 1 has no lava", hazards.length() == 0);
+	check("level 1 allows five jumps", max_jumps == 5);
+	check("the player starts where the level says", me.x == start_x && me.y == start_y);
+
+	// gravity: the player falls to the floor and stays there
+	check("the player starts in the air", !on_ground());
+	settle();
+	check("gravity puts the player on the floor", me.y == 500);
+	check("the player is on the ground once landed", on_ground());
+	check("landing clears the falling state", !is_falling && jump_count == 0);
+
+	// walking
+	double start = me.x;
+	move_dir = 1;
+	for (int i = 0; i < 60; i++) update_player();
+	check("walking right moves the player", me.x > start);
+	move_dir = -1;
+	double before = me.x;
+	for (int i = 0; i < 20; i++) update_player();
+	check("walking left moves the player back", me.x < before);
+	move_dir = 0;
+
+	// a wall stops the player
+	add_solid(700, 760, 400, 560);
+	me.x = 690;
+	me.y = 500;
+	move_dir = 1;
+	for (int i = 0; i < 120; i++) update_player();
+	check("a wall stops the player", me.x < 700);
+	move_dir = 0;
+	load_level(1);
+
+	// a jump goes up and comes back down
+	settle();
+	double ground = me.y;
+	want_jump = true;
+	update_player();
+	check("a jump pushes the player up", vel_y < 0);
+	check("a jump is counted", jump_count == 1);
+	double highest = me.y;
+	for (int i = 0; i < 200; i++) {
+		update_player();
+		if (me.y < highest) highest = me.y;
+	}
+	check("the jump rises above the floor", highest < ground - 50);
+	check("the jump comes back down to the floor", me.y == ground);
+	check("landing gives the jumps back", jump_count == 0);
+
+	// the jump cap holds in the air
+	settle();
+	want_jump = true;
+	update_player();
+	int most = jump_count;
+	for (int i = 0; i < 400; i++) {
+		want_jump = true;
+		update_player();
+		if (jump_count > most) most = jump_count;
+	}
+	check("the player cannot jump more than the cap", most <= max_jumps);
+	check("the player can use every jump the cap allows", most == max_jumps);
+
+	// the camera follows and stops at the edge
+	load_level(1);
+	me.x = 0;
+	update_camera();
+	check("the camera stops at the left edge", camera.x == 0);
+	me.x = level_width - 1;
+	update_camera();
+	check("the camera stops at the right edge", camera.x == level_width - view_width);
+	me.x = 700;
+	update_camera();
+	check("the camera follows in the middle", camera.x == 700 - view_width / 2);
+
+	// picking something up
+	load_level(1);
+	int score_before = score;
+	me.x = 250;
+	me.y = 480;
+	check_item_collisions();
+	check("walking into an item picks it up", items.length() == 2);
+	check("picking up counts", score == score_before + 1);
+
+	// an enemy costs health, once per its cooldown
+	load_level(1);
+	health = max_health;
+	me.x = 1100;
+	me.y = 480;
+	check_enemy_collisions();
+	check("an enemy costs health", health == max_health - 1);
+	check("the enemy is on a cooldown", enemies[0].cooldown > 0);
+	int after_hit = health;
+	check_enemy_collisions();
+	check("the same enemy cannot drain you at once", health == after_hit);
+	update_enemies();
+	check("enemies move", enemies[0].x != 1100);
+
+	// the door takes the player to level 2
+	load_level(1);
+	me.x = 1500;
+	me.y = 480;
+	travelcheck(door_bridge);
+	check("walking into the door changes level", current_level == 2);
+	check("the door puts the player at the destination", me.x == 60 && me.y == 480);
+	check("level 2 has pits in its floor", colliders.length() >= 5);
+	check("level 2 has lava", hazards.length() == 1);
+	check("level 2 allows two jumps", max_jumps == 2);
+
+	// a pit costs health and puts the player back at the start
+	load_level(2);
+	health = max_health;
+	me.x = 450;
+	me.y = 480;
+	for (int i = 0; i < 200; i++) {
+		update_player();
+		if (health < max_health) break;
+	}
+	check("a pit costs health", health == max_health - 1);
+	check("a pit puts the player back at the start", me.x == start_x && me.y == start_y);
+
+	// lava kills on entry
+	load_level(2);
+	health = max_health;
+	me.x = 1200;
+	me.y = 480;
+	hazardcheck(hazard_bridge);
+	check("lava costs health", health == max_health - 1);
+	check("lava is spent once it kills", hazards[0].triggered);
+
+	// sound: silent with no pool, and the right file with one
+	load_level(1);
+	settle();
+	@p = null;
+	want_jump = true;
+	update_player();
+	check("a jump with no pool does not fall over", jump_count == 1);
+	recording_pool pool;
+	@p = @pool;
+	settle();
+	want_jump = true;
+	update_player();
+	check("a jump plays its sound through the pool", pool.stationary_calls > 0 && pool.last_file == "sounds/blip.wav");
+	@p = null;
+
+	print(failures == 0 ? "ALL CHECKS PASSED" : (failures + " CHECK(S) FAILED"));
+	exit(failures);
+}

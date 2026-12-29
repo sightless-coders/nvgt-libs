@@ -1,0 +1,11 @@
+// game_skeleton - the skeleton game, ready to run.
+// From the repository root: nvgt examples/game_skeleton/skeleton.nvgt
+// The game itself is include/game_skeleton.nvgt; this file only gives it a sound pool and a main.
+#include "../../include/game_skeleton.nvgt"
+
+void main()
+{
+	sound_pool audio;
+	@p = @audio;
+	start_game();
+}
