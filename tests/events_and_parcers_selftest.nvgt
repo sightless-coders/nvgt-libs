@@ -115,6 +115,11 @@ void main() {
 	// an event that does not exist
 	check("an unknown event reports failure", !trigger_event("nosuchthing"));
 
+	// the test writes its events files next to itself; they are not part of the repository
+	file_delete("tmp_events_crlf.txt");
+	file_delete("tmp_events_lf.txt");
+	file_delete("tmp_events_cond.txt");
+
 	print(failures == 0 ? "ALL CHECKS PASSED" : (failures + " CHECK(S) FAILED"));
 	exit(failures);
 }
