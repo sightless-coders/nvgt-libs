@@ -1,0 +1,100 @@
+// music_system_selftest.nvgt - headless checks for the adaptive music.
+// Run with: nvgt -I include tests/music_system_selftest.nvgt
+// Nothing here plays anything: the checks are the stem index, the resolving, the file names and
+// the state. The fixtures under tests/sounds/music/base/audio/ are empty files with the right
+// names, because the index reads names from disk rather than a hand-written table.
+#include "../include/music_system.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok) {
+	if (ok) print("PASS " + name);
+	else { print("FAIL " + name); failures++; }
+}
+
+void main() {
+	// scanning the folder
+	music_stem_index index;
+	index.scan();
+	check("the scan finds the tracks that are there", index.tracks.length() == 3);
+	check("the tracks come back in order", index.tracks[0] == 1 and index.tracks[1] == 5 and index.tracks[2] == 8);
+	check("a track that is there is known", index.has_track(1));
+	check("a track that is not there is not", !index.has_track(2));
+	check("a file with no numbers in its name is skipped", !index.exists(0, 0, 1));
+	check("a track numbered zero is skipped", !index.has_track(0));
+
+	// what each track and key actually has
+	check("track 1 has two levels in the day", index.max_level(1, MUSIC_KEY_DAY) == 2);
+	check("track 1 has two levels at night", index.max_level(1, MUSIC_KEY_NIGHT) == 2);
+	check("track 5 has three levels in the day", index.max_level(5, MUSIC_KEY_DAY) == 3);
+	check("track 5 has nothing at night", index.max_level(5, MUSIC_KEY_NIGHT) == 0);
+	check("track 8 has a single level", index.max_level(8, MUSIC_KEY_DAY) == 1);
+	check("a level past the end does not exist", !index.exists(1, MUSIC_KEY_DAY, 3));
+	check("a level that is there does exist", index.exists(1, MUSIC_KEY_DAY, 2));
+	check("a level numbered zero is skipped", !index.exists(1, MUSIC_KEY_DAY, 0));
+
+	// resolving a request onto something that exists
+	int key = MUSIC_KEY_NIGHT;
+	int level = 2;
+	check("a day-only track resolves at night", index.resolve(5, key, level));
+	check("the night request fell back to the day", key == MUSIC_KEY_DAY);
+	check("the level was kept", level == 2);
+	key = MUSIC_KEY_DAY;
+	level = 9;
+	check("an urgency past the top resolves", index.resolve(5, key, level));
+	check("it clamps to the highest level the track has", level == 3);
+	key = MUSIC_KEY_DAY;
+	level = 0;
+	check("an urgency below the bottom resolves", index.resolve(1, key, level));
+	check("it clamps up to the first level", level == 1);
+	key = MUSIC_KEY_NIGHT;
+	level = 4;
+	check("a single-level track resolves at night", index.resolve(8, key, level));
+	check("it falls back to the day", key == MUSIC_KEY_DAY);
+	check("and clamps to its one level", level == 1);
+	key = MUSIC_KEY_DAY;
+	level = 1;
+	check("a track that is not there does not resolve", !index.resolve(99, key, level));
+
+	// the file name
+	check("the stem name is track, key and level", music_stem_filename(1, 0, 2) == "sounds/music/base/audio/1_0_2.ogg");
+	check("a night stem is named for the night", music_stem_filename(5, 1, 3) == "sounds/music/base/audio/5_1_3.ogg");
+
+	// the state, with nothing playing
+	music_system m;
+	m.setup();
+	check("nothing is playing to start", !m.get_playing());
+	check("no track is playing to start", m.get_track() == 0);
+	check("the key starts at day", m.get_key() == MUSIC_KEY_DAY);
+	check("the urgency starts at one", m.get_urgency() == 1);
+	check("the volume starts at full scale", m.get_volume() == 0.0);
+	check("pausing with nothing playing does nothing", !m.pause());
+	check("resuming with nothing playing does nothing", !m.resume());
+	check("stopping with nothing playing does nothing", !m.stop());
+	check("there is no cursor with nothing playing", m.cursor() == 0);
+	m.loop();
+	check("looping with nothing playing is safe", true);
+	m.close();
+	check("closing with nothing playing is safe", true);
+
+	// the volume is remembered even with nothing playing
+	m.set_volume(-6.0);
+	check("the volume can be set", m.get_volume() == -6.0);
+	m.set_volume(0.0);
+	check("and set back", m.get_volume() == 0.0);
+
+	// a change to a stem that cannot be played reports failure rather than pretending
+	music_system quiet;
+	quiet.setup();
+	check("a change to a stem that will not load reports failure", !quiet.request_change(1));
+	check("a key change to a stem that will not load reports failure", !quiet.set_key(MUSIC_KEY_NIGHT));
+	check("an urgency change with no track playing reports failure", !quiet.set_urgency(2));
+	quiet.close();
+
+	// the index is rebuilt on demand, and a second scan agrees with the first
+	index.scan();
+	check("a second scan finds the same tracks", index.tracks.length() == 3 and index.max_level(5, MUSIC_KEY_DAY) == 3);
+
+	print(failures == 0 ? "ALL CHECKS PASSED" : (failures + " CHECK(S) FAILED"));
+	exit(failures);
+}

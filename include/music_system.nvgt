@@ -1,0 +1,253 @@
+/* music_system.nvgt - adaptive music, replacing the ELIAS middleware the original used.
+ *
+ * The original linked elias.dll and drove it with set_key / set_urgency /
+ * request_change / set_stinger. That DLL is 32-bit and NVGT is 64-bit, so it cannot be
+ * loaded in-process - nor through an NVGT plugin, which is also a DLL in the same
+ * process and inherits the same constraint.
+ *
+ * It turns out not to matter. ELIAS' job here was to pick a stem, and the stems were
+ * exported as loose files named
+ *
+ *     sounds/music/base/audio/<track>_<key>_<level>.ogg
+ *
+ * where key is 0 = day, 1 = night and level is the urgency. Every stem of one track is
+ * the same performance at a different intensity, so a key or urgency change is a
+ * crossfade at the *same playback position* - that is what makes it seamless, and why
+ * the stems are cut the way they are. A track change is a different piece, so it
+ * restarts.
+ *
+ * The API mirrors the calls recovered from the original bytecode (set_key, get_key,
+ * request_change, set_urgency, set_stinger, resume, close, get/set_volume) so existing
+ * call sites port across unchanged.
+ *
+ * Named music_system.nvgt rather than music.nvgt to avoid colliding with the
+ * music_manager include NVGT ships.
+ */
+
+const string MUSIC_STEM_PATH = "sounds/music/base/audio/";
+const int MUSIC_KEY_DAY = 0;
+const int MUSIC_KEY_NIGHT = 1;
+
+// Crossfade for an urgency or key change, and for a whole track change.
+const uint64 MUSIC_FADE_MS = 1200;
+const uint64 MUSIC_TRACK_FADE_MS = 2000;
+
+// NVGT volume is in dB: 0 is full scale and -100 is silence.
+const float MUSIC_SILENT = -100.0;
+
+string music_stem_filename(int track, int key, int level) {
+	return MUSIC_STEM_PATH + track + "_" + key + "_" + level + ".ogg";
+}
+
+/* Which (track, key, level) combinations actually exist.
+ *
+ * Read from disk rather than hard-coded, because the theme is not uniform: tracks 1-4
+ * carry two keys and five levels, 5 and 6 have three levels, 7 has two, and 8 and 9 a
+ * single level each. A hand-written table would drift from the assets the first time
+ * one is added or removed.
+ */
+class music_stem_index {
+	dictionary available;
+	int[] tracks;
+
+	void scan() {
+		available.delete_all();
+		tracks.resize(0);
+		string[]@ files = find_files(MUSIC_STEM_PATH + "*.ogg");
+		if (@files == null) return;
+		for (uint i = 0; i < files.length(); i++) {
+			string name = files[i];
+			int dot = name.find_last(".");
+			if (dot > -1) name = name.substr(0, dot);
+			string[]@ parts = name.split("_", true);
+			if (@parts == null or parts.length() != 3) continue;
+			int track = parse_int(parts[0]);
+			int key = parse_int(parts[1]);
+			int level = parse_int(parts[2]);
+			if (track < 1 or level < 1) continue;
+			available.set(slot_key(track, key, level), true);
+			if (tracks.find(track) < 0) tracks.insert_last(track);
+		}
+		tracks.sort_ascending();
+	}
+
+	string slot_key(int track, int key, int level) { return track + ":" + key + ":" + level; }
+	bool exists(int track, int key, int level) { return available.exists(slot_key(track, key, level)); }
+	bool has_track(int track) { return tracks.find(track) >= 0; }
+
+	// Highest level present for this track/key pair, 0 if the pair does not exist.
+	int max_level(int track, int key) {
+		int n = 0;
+		while (exists(track, key, n + 1)) n++;
+		return n;
+	}
+
+	/* Clamp a request onto something that exists.
+	 *
+	 * Urgency is clamped rather than refused: the game raises urgency past what some
+	 * tracks provide (8 and 9 have a single level) and the original simply sat at the
+	 * top of the range. A key with no stems falls back to the other key, which is what
+	 * happens for the day-only tracks 5-7.
+	 */
+	bool resolve(int track, int &inout key, int &inout level) {
+		if (!has_track(track)) return false;
+		if (max_level(track, key) == 0)
+			key = (key == MUSIC_KEY_NIGHT ? MUSIC_KEY_DAY : MUSIC_KEY_NIGHT);
+		int top = max_level(track, key);
+		if (top == 0) return false;
+		if (level < 1) level = 1;
+		if (level > top) level = top;
+		return true;
+	}
+}
+
+class music_system {
+	music_stem_index index;
+	sound@ current = null;   // the stem that is playing
+	sound@ outgoing = null;  // the previous stem, fading out
+	sound@ stinger = null;
+
+	int track = 0;
+	int key = MUSIC_KEY_DAY;
+	int level = 1;
+	float volume = 0.0;
+	bool paused = false;
+
+	void setup() { index.scan(); }
+
+	int get_key() { return key; }
+	int get_urgency() { return level; }
+	int get_track() { return track; }
+	bool get_playing() { return @current != null and current.playing; }
+
+	float get_volume() { return volume; }
+	void set_volume(float v) {
+		volume = v;
+		if (@current != null and !paused) current.volume = volume;
+	}
+
+	/* Switch to a different piece. Restarts from the beginning: separate tracks do not
+	 * share a timeline, so preserving the position would land mid-phrase. */
+	bool request_change(int new_track, uint64 fade_ms = MUSIC_TRACK_FADE_MS) {
+		int k = key, l = level;
+		if (!index.resolve(new_track, k, l)) return false;
+		track = new_track; key = k; level = l;
+		return swap(music_stem_filename(track, key, level), 0, fade_ms);
+	}
+
+	/* Urgency and key changes keep the playback position, so the swap is inaudible
+	 * apart from the intensity change. This is exactly what ELIAS did. */
+	bool set_urgency(int new_level, uint64 fade_ms = MUSIC_FADE_MS) {
+		if (track == 0) { level = new_level; return false; }
+		int k = key, l = new_level;
+		if (!index.resolve(track, k, l)) return false;
+		if (l == level and k == key) return true;
+		key = k; level = l;
+		return swap(music_stem_filename(track, key, level), cursor(), fade_ms);
+	}
+
+	bool set_key(int new_key, uint64 fade_ms = MUSIC_FADE_MS) {
+		if (track == 0) { key = new_key; return true; }
+		int k = new_key, l = level;
+		if (!index.resolve(track, k, l)) return false;
+		if (k == key and l == level) return true;
+		key = k; level = l;
+		return swap(music_stem_filename(track, key, level), cursor(), fade_ms);
+	}
+
+	// One-shot over the top of the loop; leaves the stem alone.
+	bool set_stinger(const string&in filename) {
+		if (filename.is_empty()) return false;
+		string path = filename;
+		if (path.find("/") < 0) path = "sounds/music/" + path;
+		if (!path.ends_with(".ogg")) path += ".ogg";
+		if (!file_exists(path)) return false;
+		if (@stinger != null) stinger.close();
+		@stinger = sound();
+		if (!stinger.load(path)) { @stinger = null; return false; }
+		stinger.volume = volume;
+		return stinger.play();
+	}
+
+	uint64 cursor() {
+		return @current == null ? 0 : uint64(current.position);
+	}
+
+	bool pause(uint64 fade_ms = MUSIC_FADE_MS) {
+		if (@current == null or paused) return false;
+		paused = true;
+		current.set_fade(volume, MUSIC_SILENT, fade_ms);
+		return true;
+	}
+
+	bool resume(uint64 fade_ms = MUSIC_FADE_MS) {
+		if (@current == null or !paused) return false;
+		paused = false;
+		if (!current.playing) current.play_looped();
+		current.set_fade(MUSIC_SILENT, volume, fade_ms);
+		return true;
+	}
+
+	bool stop(uint64 fade_ms = MUSIC_FADE_MS) {
+		if (@current == null) return false;
+		retire();
+		@outgoing = @current;
+		outgoing.set_fade(volume, MUSIC_SILENT, fade_ms);
+		@current = null;
+		track = 0;
+		paused = false;
+		return true;
+	}
+
+	void close() {
+		if (@current != null) current.close();
+		if (@outgoing != null) outgoing.close();
+		if (@stinger != null) stinger.close();
+		@current = null; @outgoing = null; @stinger = null;
+		track = 0;
+		paused = false;
+	}
+
+	/* Call once per frame. Retires the outgoing stem once its fade has finished -
+	 * without this every crossfade leaks a voice for the rest of the session. */
+	void loop() {
+		if (@outgoing != null and (!outgoing.playing or outgoing.current_fade_volume <= MUSIC_SILENT)) {
+			outgoing.close();
+			@outgoing = null;
+		}
+		if (@stinger != null and !stinger.playing) {
+			stinger.close();
+			@stinger = null;
+		}
+	}
+
+	// --- internals ---
+
+	// Crossfade to `path`, entering at `offset` ms.
+	bool swap(const string&in path, uint64 offset, uint64 fade_ms) {
+		if (!file_exists(path)) return false;
+		retire();
+		if (@current != null) {
+			@outgoing = @current;    // hold it open while it fades out
+			outgoing.set_fade(volume, MUSIC_SILENT, fade_ms);
+		}
+		sound@ fresh = sound();
+		if (!fresh.load(path)) return false;
+		@current = @fresh;
+		current.volume = volume;
+		if (!current.play_looped()) return false;
+		if (offset > 0) current.seek(double(offset));
+		current.set_fade(MUSIC_SILENT, volume, fade_ms);
+		paused = false;
+		return true;
+	}
+
+	void retire() {
+		if (@outgoing != null) {
+			outgoing.close();
+			@outgoing = null;
+		}
+	}
+}
+
+music_system music;

@@ -35,7 +35,7 @@ LICENSE) with the credits above kept intact.
 
 ```
 include/            one .nvgt per CAEpy .py module, plus cards, collider, dice, door, hazard,
-                    map and game_skeleton
+                    map, music_system and game_skeleton
 examples/sound_maze/ a small playable game built on the framework
 examples/game_skeleton/ the skeleton game, with its sounds
 tests/              headless checks, one selftest per library
@@ -479,6 +479,72 @@ because `any` is a reserved word in this build; nothing else about the function 
 `tests/map_selftest.nvgt` checks the defaults, the refusals, the ranges, every folder and path, the
 six-against-eight quirk, the variant bounds, the empty answers, and the one fall sound that is
 really on disk, using a fixture file under `tests/sounds/`. It runs headless in CI with the others.
+
+## music_system
+
+Adaptive music, standing in for the ELIAS middleware the original game used, which cannot load
+here: elias.dll is 32-bit and NVGT is 64-bit, and an NVGT plugin is a DLL in the same process, so
+it inherits the same limit. It turns out not to matter. ELIAS' job was to pick a stem, and the
+stems are loose files named `sounds/music/base/audio/<track>_<key>_<level>.ogg`, where key 0 is
+day, 1 is night, and level is the urgency. Every stem of a track is the same performance at a
+different intensity, so a key or urgency change is a crossfade at the same playback position, and
+a track change restarts from the beginning.
+
+**It needs the music files to be heard.** None are shipped with it: the module reads which
+combinations exist off the disk, so it works with whatever pack is in that folder. With no stems,
+the calls that would play report failure rather than pretending, and everything else still works.
+
+The API mirrors the ELIAS calls recovered from the original, so old call sites port unchanged:
+
+- `music.setup()` scans the folder. Call it once at startup.
+- `music.request_change(track, fade_ms)` changes track and restarts.
+- `music.set_key(key, fade_ms)` and `music.set_urgency(level, fade_ms)` crossfade at the current
+  position.
+- `music.set_stinger(filename)` plays one shot over the loop.
+- `music.pause(fade_ms)`, `music.resume(fade_ms)`, `music.stop(fade_ms)`, `music.close()`.
+- `music.get_key()`, `music.get_urgency()`, `music.get_track()`, `music.get_playing()`,
+  `music.get_volume()`, `music.set_volume(db)`. Read them with the brackets: they were `property`
+  accessors in the original, and this build reserves the property name and then refuses the field
+  of the same name, so they are plain methods here.
+- `music.loop()` once a frame, so a faded-out stem is closed instead of leaking a voice.
+- `music_stem_filename(track, key, level)` builds a name; `music_stem_index` holds what exists,
+  with `scan()`, `has_track`, `exists`, `max_level` and `resolve`.
+
+Volume is in dB, where 0 is full scale and -100 is silence. Urgency is clamped to what a track
+actually has, and a key with no stems falls back to the other key, which is what the original did
+for the day-only tracks.
+
+```
+#include "music_system.nvgt"
+
+void main() {
+	music.setup();
+	music.set_volume(-6.0);
+	music.request_change(1);
+	while (true) {
+		music.loop();
+		wait(16);
+	}
+}
+```
+
+**Two things about this NVGT build.** The module is called music_system.nvgt rather than
+music.nvgt because NVGT ships a music_manager include; including both in one script compiles with
+no clash, and this build's music.nvgt declares no global called `music`. And seeking: this build
+has `sound.seek(milliseconds)` and `sound.position` in milliseconds, with no
+`seek_in_milliseconds` or `cursor_milliseconds`, so the crossfade uses those. Seeking works, which
+is the whole trick: a seek to 1500 reads back 1500. What could not be confirmed here is the live
+cursor, because the only audio device in this container is a PulseAudio null sink and with it
+`sound.position` stayed at 0 while the sound reported playing, for a wav and an ogg alike. If that
+is the engine rather than the null sink, a key or urgency change would restart the stem from the
+top instead of continuing where it was, and the fix would be to keep the module's own clock: note
+the tick when a stem starts and use that instead of the engine cursor. It needs a listen on a real
+device to say which it is.
+
+`tests/music_system_selftest.nvgt` checks the stem index against a fixture folder, the tracks it
+finds and their order, the levels each track and key has, the fallbacks and clamps in `resolve`,
+the file name builder, and the volume and pause state, with no audio at all. It runs headless in CI
+with the others.
 
 ## Building
 
