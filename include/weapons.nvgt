@@ -1,0 +1,521 @@
+/* weapons.nvgt - Weapon and bullet system for games
+ * Supports melee and ranged weapons with ammo, jamming, and physics-based bullets
+ * Includes sound pool integration and pathfinding
+ *
+ * NVGT - NonVisual Gaming Toolkit  
+ * Generated with Claude Code
+ */
+
+/*
+weapons.nvgt
+
+Weapons and bullets: a weapon that knows its name, type, damage, range, ammo, jamming, reload
+time and shot delay, and a bullet that flies from a start point towards a target, hits
+something, or runs out of range.
+
+**Melee and ranged.** A melee weapon never needs ammo and never jams; a ranged weapon needs
+ammo to fire and can jam.
+
+**Jamming.** `jam_chance` is a whole number percent from 0 to 100: 0 never jams, 100 always
+does, 5 means five shots in a hundred on average. A jam blocks shooting until `clear_jam`,
+which will not work until `reload_time` milliseconds have passed since the jam: unjamming
+costs the same time a reload does. A shot that jams does not use a round, so a jam during a
+reload cannot lose ammo.
+
+**Ammo.** `reload(amount, ammo_type)` adds up to the space left, never more, and refuses
+outright when the weapon is full, when the ammo is the wrong type, when the weapon is melee,
+and when the amount is zero or less. A weapon with no ammo type set takes any type.
+
+**Bullets.** A bullet flies in a straight line at `speed` units a second towards the point it
+was fired at. Each `update` moves it, asks the `bullet_target` it was given whether it has hit
+anything there, and expires it once it has travelled `range`. The target is yours: the module
+has no idea what a wall or a player is.
+
+```
+class my_targets : bullet_target {
+	bool hit(float x, float y, float z) { return collider_index_at(int(x), int(y)) >= 0; }
+}
+```
+
+The header above mentions pathfinding. It is not here, and the paragraph below says why.
+
+There is no pathfinding here, on purpose: a bullet is a straight line, and the original's
+path following turned it into a homing missile that needed a pathfinder this module never
+defines. A game that wants a guided projectile can steer its own bullet through the position
+and state it can read here.
+*/
+#include "sound_pool.nvgt"
+
+enum weapon_type {
+	WEAPON_MELEE = 0,
+	WEAPON_RANGED = 1
+}
+
+enum bullet_state {
+	BULLET_FLYING = 0,
+	BULLET_HIT = 1,
+	BULLET_EXPIRED = 2
+}
+
+// What a bullet asks to find out whether it has hit something. The default hits nothing.
+class bullet_target
+{
+	bool hit(float x, float y, float z)
+	{
+		return false;
+	}
+}
+
+class weapon
+{
+	private string weapon_name;
+	private weapon_type kind;
+	private bool jammed;
+	private int current_ammo;
+	private string ammo_type;
+	private int max_ammo;
+	private int damage;
+	private int range;
+	private int jam_chance;
+	private int reload_time;
+	private timer last_shot;
+	private timer jam_timer;
+	private int shot_delay;
+	private string fire_sound;
+	private string reload_sound;
+	private string jam_sound;
+	private string empty_sound;
+
+	weapon()
+	{
+		reset();
+	}
+
+	weapon(const string&in name, bool is_melee, int ammo = 0, const string&in ammo_type_name = "", int max_ammo_capacity = 0)
+	{
+		reset();
+		weapon_name = name;
+		kind = is_melee ? WEAPON_MELEE : WEAPON_RANGED;
+		current_ammo = ammo;
+		ammo_type = ammo_type_name;
+		max_ammo = max_ammo_capacity;
+	}
+
+	void reset()
+	{
+		weapon_name = "Unknown";
+		kind = WEAPON_MELEE;
+		jammed = false;
+		current_ammo = 0;
+		ammo_type = "";
+		max_ammo = 0;
+		damage = 10;
+		range = 100;
+		jam_chance = 5;
+		reload_time = 2000;
+		shot_delay = 100;
+		fire_sound = "";
+		reload_sound = "";
+		jam_sound = "";
+		empty_sound = "";
+		last_shot.restart();
+		jam_timer.restart();
+	}
+
+	string get_name() { return weapon_name; }
+	void set_name(const string&in name) { weapon_name = name; }
+	weapon_type get_kind() { return kind; }
+	bool get_is_melee() { return kind == WEAPON_MELEE; }
+	bool get_is_ranged() { return kind == WEAPON_RANGED; }
+	bool get_is_jammed() { return jammed; }
+	int get_current_ammo() { return current_ammo; }
+	int get_max_ammo() { return max_ammo; }
+	string get_ammo_type() { return ammo_type; }
+	int get_damage() { return damage; }
+	void set_damage(int dmg) { damage = dmg; }
+	int get_range() { return range; }
+	void set_range(int r) { range = r; }
+	int get_jam_chance() { return jam_chance; }
+	void set_jam_chance(int chance)
+	{
+		if (chance < 0)
+			chance = 0;
+		if (chance > 100)
+			chance = 100;
+		jam_chance = chance;
+	}
+	int get_reload_time() { return reload_time; }
+	void set_reload_time(int time) { if (time >= 0) reload_time = time; }
+	int get_shot_delay() { return shot_delay; }
+	void set_shot_delay(int delay) { if (delay >= 0) shot_delay = delay; }
+	string get_fire_sound() { return fire_sound; }
+	string get_reload_sound() { return reload_sound; }
+	string get_jam_sound() { return jam_sound; }
+	string get_empty_sound() { return empty_sound; }
+
+	void set_sounds(const string&in fire, const string&in reload, const string&in jam, const string&in empty)
+	{
+		fire_sound = fire;
+		reload_sound = reload;
+		jam_sound = jam;
+		empty_sound = empty;
+	}
+
+	bool can_shoot()
+	{
+		if (jammed)
+			return false;
+		if (kind == WEAPON_RANGED and current_ammo <= 0)
+			return false;
+		if (last_shot.elapsed < shot_delay)
+			return false;
+		return true;
+	}
+
+	/* One shot. Returns true only when the weapon actually fired: not while jammed, not with
+	 * no ammo, not before the shot delay has passed, and not when this shot jams the weapon. */
+	bool attempt_shoot()
+	{
+		if (!can_shoot())
+			return false;
+		last_shot.restart();
+		if (kind == WEAPON_RANGED and current_ammo > 0)
+		{
+			if (random(1, 100) <= jam_chance)
+			{
+				jammed = true;
+				jam_timer.restart();
+				return false; // the round did not leave, so it is not used up
+			}
+			current_ammo--;
+		}
+		return true;
+	}
+
+	/* Fill up to the space left. False for a melee weapon, a full weapon, the wrong ammo type,
+	 * and an amount of zero or less. */
+	bool reload(int amount, const string&in ammo_type_check)
+	{
+		if (kind == WEAPON_MELEE)
+			return false;
+		if (ammo_type_check != ammo_type and ammo_type != "")
+			return false;
+		if (amount <= 0)
+			return false;
+		if (current_ammo >= max_ammo)
+			return false;
+		int space_available = max_ammo - current_ammo;
+		int ammo_to_add = amount < space_available ? amount : space_available;
+		current_ammo += ammo_to_add;
+		return true;
+	}
+
+	bool clear_jam()
+	{
+		if (!jammed)
+			return false;
+		if (jam_timer.elapsed < reload_time)
+			return false;
+		jammed = false;
+		return true;
+	}
+
+	string get_status()
+	{
+		string status = weapon_name;
+		if (jammed)
+			status += " (JAMMED)";
+		else if (kind == WEAPON_RANGED)
+			status += " (" + current_ammo + "/" + max_ammo + " " + ammo_type + ")";
+		return status;
+	}
+}
+
+class bullet
+{
+	private float x;
+	private float y;
+	private float z;
+	private float velocity_x;
+	private float velocity_y;
+	private float velocity_z;
+	private float target_x;
+	private float target_y;
+	private float target_z;
+	private int damage;
+	private int range;
+	private float distance_traveled;
+	private bullet_state state;
+	private timer life_timer;
+	private weapon@ source_weapon;
+	private string owner_id;
+	private string bullet_sound;
+	private string hit_sound;
+	private int sound_id;
+	private float speed;
+
+	bullet()
+	{
+		reset();
+	}
+
+	bullet(float start_x, float start_y, float start_z, float dest_x, float dest_y, float dest_z, weapon@ src_weapon, const string&in owner)
+	{
+		reset();
+		x = start_x;
+		y = start_y;
+		z = start_z;
+		target_x = dest_x;
+		target_y = dest_y;
+		target_z = dest_z;
+		@source_weapon = @src_weapon;
+		owner_id = owner;
+		if (@src_weapon != null)
+		{
+			damage = src_weapon.get_damage();
+			range = src_weapon.get_range();
+		}
+		calculate_velocity();
+		life_timer.restart();
+	}
+
+	void reset()
+	{
+		x = 0;
+		y = 0;
+		z = 0;
+		velocity_x = 0;
+		velocity_y = 0;
+		velocity_z = 0;
+		target_x = 0;
+		target_y = 0;
+		target_z = 0;
+		damage = 10;
+		range = 100;
+		distance_traveled = 0;
+		state = BULLET_FLYING;
+		@source_weapon = null;
+		owner_id = "";
+		bullet_sound = "";
+		hit_sound = "";
+		sound_id = -1;
+		speed = 50.0;
+		life_timer.restart();
+	}
+
+	void calculate_velocity()
+	{
+		float dx = target_x - x;
+		float dy = target_y - y;
+		float dz = target_z - z;
+		float distance = sqrt(dx * dx + dy * dy + dz * dz);
+		if (distance > 0)
+		{
+			velocity_x = (dx / distance) * speed;
+			velocity_y = (dy / distance) * speed;
+			velocity_z = (dz / distance) * speed;
+		}
+	}
+
+	/* Move, then decide. A bullet that has travelled its range expires before anything is
+	 * asked about a hit, which is the order the original had. */
+	void update(float delta_time, sound_pool@ sp = null, bullet_target@ target = null)
+	{
+		if (state != BULLET_FLYING)
+			return;
+		float old_x = x;
+		float old_y = y;
+		float old_z = z;
+		x += velocity_x * delta_time;
+		y += velocity_y * delta_time;
+		z += velocity_z * delta_time;
+		float dx = x - old_x;
+		float dy = y - old_y;
+		float dz = z - old_z;
+		distance_traveled += sqrt(dx * dx + dy * dy + dz * dz);
+		if (@sp != null and sound_id >= 0)
+			sp.update_sound_3d(sound_id, int(x), int(y), int(z));
+		if (distance_traveled >= range)
+		{
+			state = BULLET_EXPIRED;
+			stop_sound(sp);
+			return;
+		}
+		if (@target != null and target.hit(x, y, z))
+		{
+			state = BULLET_HIT;
+			play_hit_sound(sp);
+			stop_sound(sp);
+		}
+	}
+
+	void play_hit_sound(sound_pool@ sp)
+	{
+		if (@sp != null and hit_sound != "")
+			sp.play_3d(hit_sound, x, y, z, x, y, z, 0, false);
+	}
+
+	void stop_sound(sound_pool@ sp)
+	{
+		if (@sp != null and sound_id >= 0)
+		{
+			sp.destroy_sound(sound_id);
+			sound_id = -1;
+		}
+	}
+
+	void set_sounds(const string&in bullet_fly, const string&in bullet_hit)
+	{
+		bullet_sound = bullet_fly;
+		hit_sound = bullet_hit;
+	}
+
+	void start_sound(sound_pool@ sp)
+	{
+		if (@sp != null and bullet_sound != "")
+			sound_id = sp.play_3d(bullet_sound, x, y, z, x, y, z, 0, true);
+	}
+
+	float get_x() { return x; }
+	float get_y() { return y; }
+	float get_z() { return z; }
+	int get_damage() { return damage; }
+	bullet_state get_state() { return state; }
+	string get_owner() { return owner_id; }
+	float get_distance_traveled() { return distance_traveled; }
+	float get_speed() { return speed; }
+	void set_speed(float units_per_second) { if (units_per_second > 0) { speed = units_per_second; calculate_velocity(); } }
+	weapon@ get_source_weapon() { return @source_weapon; }
+}
+
+class weapon_manager
+{
+	private array<weapon@> weapons;
+	private array<bullet@> active_bullets;
+	private sound_pool bullet_sounds;
+	private bullet_target@ targets;
+	private timer update_timer;
+
+	weapon_manager()
+	{
+		update_timer.restart();
+		@targets = null;
+	}
+
+	// What every bullet this manager makes should ask about hitting something.
+	void set_targets(bullet_target@ t)
+	{
+		@targets = @t;
+	}
+
+	int add_weapon(bool is_melee, int ammo, const string&in ammo_type, int max_ammo)
+	{
+		weapon@ new_weapon = weapon("Weapon " + weapons.length(), is_melee, ammo, ammo_type, max_ammo);
+		weapons.insert_last(@new_weapon);
+		return int(weapons.length()) - 1;
+	}
+
+	int add_weapon(const string&in name, bool is_melee, int ammo, const string&in ammo_type, int max_ammo)
+	{
+		weapon@ new_weapon = weapon(name, is_melee, ammo, ammo_type, max_ammo);
+		weapons.insert_last(@new_weapon);
+		return int(weapons.length()) - 1;
+	}
+
+	bool shoot(int weapon_index, float from_x, float from_y, float from_z, float to_x, float to_y, float to_z, const string&in owner_id = "player")
+	{
+		weapon@ w = get_weapon(weapon_index);
+		if (@w == null)
+			return false;
+		if (!w.can_shoot())
+		{
+			if (w.get_is_jammed())
+				play_at(w.get_jam_sound(), from_x, from_y, from_z);
+			else if (w.get_is_ranged() and w.get_current_ammo() <= 0)
+				play_at(w.get_empty_sound(), from_x, from_y, from_z);
+			return false;
+		}
+		if (!w.attempt_shoot())
+		{
+			play_at(w.get_jam_sound(), from_x, from_y, from_z);
+			return false;
+		}
+		play_at(w.get_fire_sound(), from_x, from_y, from_z);
+		if (w.get_is_ranged())
+		{
+			bullet@ new_bullet = bullet(from_x, from_y, from_z, to_x, to_y, to_z, @w, owner_id);
+			new_bullet.start_sound(@bullet_sounds);
+			active_bullets.insert_last(@new_bullet);
+		}
+		return true;
+	}
+
+	bool reload_weapon(int weapon_index, int amount, const string&in ammo_type)
+	{
+		weapon@ w = get_weapon(weapon_index);
+		if (@w == null)
+			return false;
+		if (w.reload(amount, ammo_type))
+		{
+			play_at(w.get_reload_sound(), 0, 0, 0);
+			return true;
+		}
+		return false;
+	}
+
+	bool clear_weapon_jam(int weapon_index)
+	{
+		weapon@ w = get_weapon(weapon_index);
+		if (@w == null)
+			return false;
+		return w.clear_jam();
+	}
+
+	void update(float listener_x, float listener_y, float listener_z, float rotation = 0)
+	{
+		float delta_time = update_timer.elapsed / 1000.0;
+		update_timer.restart();
+		bullet_sounds.update_listener_3d(listener_x, listener_y, listener_z, rotation);
+		for (int i = int(active_bullets.length()) - 1; i >= 0; i--)
+		{
+			bullet@ b = @active_bullets[i];
+			if (@b == null)
+				continue;
+			b.update(delta_time, @bullet_sounds, targets);
+			if (b.get_state() != BULLET_FLYING)
+				active_bullets.remove_at(i);
+		}
+	}
+
+	weapon@ get_weapon(int index)
+	{
+		if (index < 0 or index >= int(weapons.length()))
+			return null;
+		return @weapons[index];
+	}
+
+	bullet@ get_bullet(int index)
+	{
+		if (index < 0 or index >= int(active_bullets.length()))
+			return null;
+		return @active_bullets[index];
+	}
+
+	uint get_weapon_count() { return weapons.length(); }
+	uint get_active_bullet_count() { return active_bullets.length(); }
+
+	void set_weapon_sounds(int weapon_index, const string&in fire, const string&in reload, const string&in jam, const string&in empty)
+	{
+		weapon@ w = get_weapon(weapon_index);
+		if (@w != null)
+			w.set_sounds(fire, reload, jam, empty);
+	}
+
+	// An empty sound name means the game has not set one, and nothing is played for it.
+	private void play_at(const string&in file, float x, float y, float z)
+	{
+		if (file == "")
+			return;
+		bullet_sounds.play_3d(file, x, y, z, x, y, z, 0, false);
+	}
+}

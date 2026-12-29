@@ -35,8 +35,8 @@ LICENSE) with the credits above kept intact.
 
 ```
 include/            one .nvgt per CAEpy .py module, plus cards, collider, dice, door,
-                    game_object, hazard, map, music_system, scoreboard, wall_tones and
-                    game_skeleton
+                    game_object, hazard, map, music_system, scoreboard, wall_tones,
+                    weapons and game_skeleton
 examples/sound_maze/ a small playable game built on the framework
 examples/game_skeleton/ the skeleton game, with its sounds
 tests/              headless checks, one selftest per library
@@ -741,6 +741,66 @@ range of one, a wall at exactly the range and past it, a wall in each direction 
 pan, the nearest wall winning, nothing solid, no solid test at all, a custom volume range, and
 twenty start and stop pairs freeing every handle. It needs no audio device: it checks the plan,
 not a heard tone.
+
+## weapons
+
+Weapons and bullets: a weapon with a name, type, damage, range, ammo, jamming, reload time and
+shot delay, and a bullet that flies from one point towards another, hits something, or runs out
+of range.
+
+```
+#include "weapons.nvgt"
+
+class my_targets : bullet_target {
+	bool hit(float x, float y, float z) { return collider_index_at(int(x), int(y)) >= 0; }
+}
+
+void main() {
+	weapon_manager guns;
+	my_targets targets;
+	guns.set_targets(targets);
+	int pistol = guns.add_weapon("pistol", false, 12, "9mm", 12);
+	guns.get_weapon(pistol).set_sounds("sounds/fire.ogg", "sounds/reload.ogg", "sounds/jam.ogg", "sounds/empty.ogg");
+	guns.shoot(pistol, px, py, pz, tx, ty, tz);
+	guns.update(px, py, pz); // once a frame, with the listener's position
+}
+```
+
+- `weapon(name, is_melee, ammo, ammo_type, max_ammo)`: the weapon. `can_shoot()`,
+  `attempt_shoot()`, `reload(amount, ammo_type)`, `clear_jam()`, `get_status()`, and getters and
+  setters for damage, range, jam chance, reload time, shot delay and the four sounds.
+- `jam_chance` is a whole number percent from 0 to 100: 0 never jams, 100 always does. A jam
+  blocks shooting until `clear_jam`, which refuses until `reload_time` milliseconds have passed
+  since the jam, so unjamming costs the same time a reload does. A shot that jams does not use a
+  round.
+- `reload` adds up to the space left and never more, and refuses a full weapon, the wrong ammo
+  type, a melee weapon, and an amount of zero or less. A weapon with no ammo type set takes any.
+- A weapon waits `shot_delay` milliseconds after it is made before its first shot, which is what
+  the original did.
+- `bullet(start, destination, weapon, owner)`: flies in a straight line at `speed` units a
+  second. `update(delta_time, pool, target)` moves it, asks the `bullet_target` whether it hit
+  something there, and expires it once it has travelled its weapon's range. A bullet that
+  expires first never asks about a hit, which is the original's order.
+- `bullet_target`: what the caller supplies, one method `hit(x, y, z)`. The module has no idea
+  what a wall or a player is. The default hits nothing.
+- `weapon_manager`: a list of weapons and of live bullets, the sound pool, `shoot`,
+  `reload_weapon`, `clear_weapon_jam`, `update` and `set_targets`. A bullet that finishes is
+  dropped from the list. Sound names left empty are not played, so a game can set them one at a
+  time.
+
+**The pathfinding is not here, on purpose.** The original's `bullet` could be handed a
+`pathfinder` and would follow the waypoints it returned, counting arrival at the last one as a
+hit, and the manager applied one to every bullet it made. That turns a bullet into a homing
+missile, and it needed a pathfinder type the module never defines, so as shipped it could not
+compile on its own. A bullet is a straight line; a game that wants a guided projectile can steer
+its own bullet through the position and state it can read here, with its own pathfinding. The
+line in the file's own header that mentions pathfinding is left as it was, with a note under it.
+
+`tests/weapons_selftest.nvgt` checks the reload boundaries (full, the exact space left, the
+wrong type, zero and negative amounts, melee), jamming at 0, 50 and 100 percent, that a jam
+blocks shooting, that clearing it restores shooting, that a jammed shot uses no ammo, the shot
+delay refusing a second shot in the same tick, bullets that hit, expire and do neither, and the
+manager's weapons, bullets, reload, jam clearing and target. No sound device is needed.
 
 ## Building
 

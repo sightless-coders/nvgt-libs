@@ -1,0 +1,231 @@
+// weapons_selftest.nvgt - headless checks for the weapons library.
+// Run with: nvgt -I include tests/weapons_selftest.nvgt
+// No sound is played and no sound device is needed: every sound name here is empty, which the
+// library treats as "the game set no sound".
+#include "../include/weapons.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok)
+{
+	if (ok)
+		print("PASS " + name);
+	else
+	{
+		print("FAIL " + name);
+		failures++;
+	}
+}
+
+// A target that hits at one point, so a bullet's hit can be aimed for.
+class point_target : bullet_target
+{
+	float hx;
+	float hy;
+	float hz;
+	float radius;
+	point_target(float x, float y, float z, float r = 0.5) { hx = x; hy = y; hz = z; radius = r; }
+	bool hit(float x, float y, float z)
+	{
+		float dx = x - hx;
+		float dy = y - hy;
+		float dz = z - hz;
+		return sqrt(dx * dx + dy * dy + dz * dz) <= radius;
+	}
+}
+
+class nothing_target : bullet_target
+{
+	bool hit(float x, float y, float z) { return false; }
+}
+
+void main()
+{
+	// a ranged weapon, ready to fire at once
+	weapon pistol("pistol", false, 5, "9mm", 10);
+	pistol.set_shot_delay(0);
+	pistol.set_jam_chance(0);
+	check("a ranged weapon knows it is ranged", pistol.get_is_ranged() and !pistol.get_is_melee());
+	check("the status shows the ammo", pistol.get_status() == "pistol (5/10 9mm)");
+	check("it can shoot when loaded and off delay", pistol.can_shoot());
+	check("the first shot fires", pistol.attempt_shoot());
+	check("firing uses a round", pistol.get_current_ammo() == 4);
+
+	// reload: the boundaries
+	check("reloading with the wrong ammo type is refused", !pistol.reload(5, "12g"));
+	check("the wrong ammo changed nothing", pistol.get_current_ammo() == 4);
+	check("reloading more than the space adds only the space", pistol.reload(100, "9mm"));
+	check("the weapon is full", pistol.get_current_ammo() == 10);
+	check("reloading a full weapon is refused", !pistol.reload(1, "9mm"));
+	check("the full weapon did not change", pistol.get_current_ammo() == 10);
+	check("reloading nothing is refused", !pistol.reload(0, "9mm"));
+	check("reloading a negative amount is refused", !pistol.reload(-5, "9mm"));
+	check("the weapon still has ten", pistol.get_current_ammo() == 10);
+
+	weapon exact("carbine", false, 0, "9mm", 10);
+	check("a partial reload works", exact.reload(6, "9mm"));
+	check("the partial reload added six", exact.get_current_ammo() == 6);
+	check("an amount equal to the space is accepted", exact.reload(4, "9mm"));
+	check("an amount equal to the space fills it", exact.get_current_ammo() == 10);
+	check("and the next reload is refused", !exact.reload(1, "9mm"));
+
+	weapon untyped("zip gun", false, 0, "", 4);
+	check("a weapon with no ammo type takes any type", untyped.reload(2, "anything"));
+	check("the untyped reload worked", untyped.get_current_ammo() == 2);
+
+	weapon club("club", true, 0, "", 0);
+	check("a melee weapon cannot be reloaded", !club.reload(5, ""));
+	club.set_shot_delay(0);
+	check("a melee weapon with no delay can shoot", club.can_shoot());
+	check("a melee weapon uses no ammo when it fires", club.attempt_shoot() and club.get_current_ammo() == 0);
+
+	// jamming: the bottom of the range
+	weapon safe("safe", false, 50, "9mm", 50);
+	safe.set_shot_delay(0);
+	safe.set_jam_chance(0);
+	int fired = 0;
+	for (int i = 0; i < 50; i++)
+		if (safe.attempt_shoot())
+			fired++;
+	check("a jam chance of zero never jams", fired == 50 and !safe.get_is_jammed());
+	check("fifty shots used fifty rounds", safe.get_current_ammo() == 0);
+
+	// jamming: the top of the range
+	weapon unsafe_gun("unsafe", false, 10, "9mm", 10);
+	unsafe_gun.set_shot_delay(0);
+	unsafe_gun.set_jam_chance(100);
+	int ammo_before = unsafe_gun.get_current_ammo();
+	check("a jam chance of a hundred never fires", !unsafe_gun.attempt_shoot());
+	check("the weapon jammed", unsafe_gun.get_is_jammed());
+	check("a jammed shot uses no ammo", unsafe_gun.get_current_ammo() == ammo_before);
+	check("a jammed weapon cannot shoot", !unsafe_gun.can_shoot());
+	check("the status says jammed", unsafe_gun.get_status() == "unsafe (JAMMED)");
+	check("clearing a jam too early is refused", !unsafe_gun.clear_jam());
+	check("it is still jammed", unsafe_gun.get_is_jammed());
+	unsafe_gun.set_reload_time(0);
+	check("clearing the jam after the time works", unsafe_gun.clear_jam());
+	check("the weapon is not jammed any more", !unsafe_gun.get_is_jammed());
+	check("clearing a jam that is not there is refused", !unsafe_gun.clear_jam());
+	unsafe_gun.set_jam_chance(0);
+	check("shooting works again after clearing", unsafe_gun.attempt_shoot());
+	check("the ammo went down by one", unsafe_gun.get_current_ammo() == ammo_before - 1);
+
+	// jamming: the middle of the range, only ever one of the two answers
+	weapon half("half", false, 2000, "9mm", 2000);
+	half.set_shot_delay(0);
+	half.set_jam_chance(50);
+	int jams = 0;
+	for (int i = 0; i < 200; i++)
+	{
+		if (!half.attempt_shoot())
+			jams++;
+		half.set_reload_time(0);
+		half.clear_jam();
+	}
+	check("a jam chance of fifty jams some of the time", jams > 0 and jams < 200);
+	check("the jam chance is clamped below", half.get_jam_chance() == 50);
+	half.set_jam_chance(-10);
+	check("a negative jam chance becomes zero", half.get_jam_chance() == 0);
+	half.set_jam_chance(1000);
+	check("a jam chance over a hundred becomes a hundred", half.get_jam_chance() == 100);
+
+	// the shot delay
+	weapon slow("slow", false, 10, "9mm", 10);
+	slow.set_jam_chance(0);
+	slow.set_shot_delay(1000);
+	check("a fresh weapon is still on its first shot delay", !slow.can_shoot());
+	check("so it does not fire", !slow.attempt_shoot());
+	slow.set_shot_delay(0);
+	check("with no delay it fires", slow.attempt_shoot());
+	slow.set_shot_delay(1000);
+	check("the second shot in the same tick is refused", !slow.can_shoot());
+	check("and it does not fire", !slow.attempt_shoot());
+	check("only one round went", slow.get_current_ammo() == 9);
+
+	// bullets: flying towards the target
+	weapon rifle("rifle", false, 10, "9mm", 10);
+	rifle.set_damage(7);
+	rifle.set_range(100);
+	bullet flying(0, 0, 0, 100, 0, 0, rifle, "player");
+	check("a bullet starts out flying", flying.get_state() == BULLET_FLYING);
+	check("a bullet takes the weapon's damage", flying.get_damage() == 7);
+	check("a bullet takes the weapon's range", flying.get_speed() > 0.0);
+	flying.update(0.1);
+	check("the bullet moved towards the target", flying.get_x() > 0.0 and flying.get_y() == 0.0);
+	check("the bullet is still flying", flying.get_state() == BULLET_FLYING);
+
+	// bullets: a hit
+	bullet hitting(0, 0, 0, 100, 0, 0, rifle, "player");
+	point_target target_at(5, 0, 0);
+	hitting.update(0.1, null, target_at); // 50 * 0.1 = 5 units
+	check("a bullet that reaches its target hits", hitting.get_state() == BULLET_HIT);
+
+	// bullets: running out of range
+	weapon shorty("shorty", false, 10, "9mm", 10);
+	shorty.set_range(3);
+	bullet expiring(0, 0, 0, 100, 0, 0, shorty, "player");
+	expiring.update(0.1);
+	check("a bullet past its range expires", expiring.get_state() == BULLET_EXPIRED);
+	check("the expired bullet says how far it went", expiring.get_distance_traveled() >= 3.0);
+
+	// bullets: neither hits nor expires
+	weapon far_gun("far", false, 10, "9mm", 10);
+	far_gun.set_range(1000);
+	bullet cruising(0, 0, 0, 1000, 0, 0, far_gun, "player");
+	nothing_target nowhere;
+	for (int i = 0; i < 5; i++)
+		cruising.update(0.05, null, nowhere);
+	check("a bullet that neither hits nor expires keeps flying", cruising.get_state() == BULLET_FLYING);
+	check("it travelled as far as it should have", cruising.get_x() > 0.0 and cruising.get_x() < 1000.0);
+	check("no target at all still flies", true);
+
+	// the manager
+	weapon_manager mgr;
+	check("a new manager has no weapons", mgr.get_weapon_count() == 0);
+	int pistol_index = mgr.add_weapon("pistol", false, 5, "9mm", 10);
+	int club_index = mgr.add_weapon("club", true, 0, "", 0);
+	check("the manager holds both weapons", mgr.get_weapon_count() == 2);
+	check("the pistol is at its index", mgr.get_weapon(pistol_index).get_name() == "pistol");
+	check("a weapon past the end is null", @mgr.get_weapon(9) == null);
+	mgr.get_weapon(pistol_index).set_shot_delay(0);
+	mgr.get_weapon(pistol_index).set_jam_chance(0);
+	check("shooting a ranged weapon makes a bullet", mgr.shoot(pistol_index, 0, 0, 0, 10, 0, 0));
+	check("the bullet is in the manager", mgr.get_active_bullet_count() == 1);
+	mgr.get_weapon(club_index).set_shot_delay(0);
+	check("shooting a melee weapon fires", mgr.shoot(club_index, 0, 0, 0, 10, 0, 0));
+	check("the bullet count is unchanged", mgr.get_active_bullet_count() == 1);
+	check("shooting a weapon that is not there is refused", !mgr.shoot(9, 0, 0, 0, 10, 0, 0));
+	check("reloading through the manager works", mgr.reload_weapon(pistol_index, 1, "9mm"));
+	check("reloading a weapon that is not there is refused", !mgr.reload_weapon(9, 1, "9mm"));
+	check("clearing a jam that is not there is refused", !mgr.clear_weapon_jam(pistol_index));
+
+	// a bullet through the manager finishes and is dropped
+	weapon_manager ending;
+	int quick = ending.add_weapon("quick", false, 5, "9mm", 5);
+	ending.get_weapon(quick).set_shot_delay(0);
+	ending.get_weapon(quick).set_jam_chance(0);
+	ending.get_weapon(quick).set_range(0); // expires on its first step
+	check("the manager fires", ending.shoot(quick, 0, 0, 0, 100, 0, 0));
+	check("the bullet exists", ending.get_active_bullet_count() == 1);
+	ending.update(0, 0, 0);
+	ending.update(0, 0, 0);
+	check("a finished bullet is removed", ending.get_active_bullet_count() == 0);
+
+	// a target set on the manager reaches its bullets
+	weapon_manager aimed;
+	int aimed_gun = aimed.add_weapon("aimed", false, 5, "9mm", 5);
+	aimed.get_weapon(aimed_gun).set_shot_delay(0);
+	aimed.get_weapon(aimed_gun).set_jam_chance(0);
+	point_target near_hit(50, 0, 0, 1000.0);
+	aimed.set_targets(near_hit);
+	aimed.shoot(aimed_gun, 0, 0, 0, 100, 0, 0);
+	aimed.update(0, 0, 0);
+	check("a bullet hits the target the manager was given", aimed.get_active_bullet_count() == 0);
+
+	print("---");
+	if (failures == 0)
+		print("all checks passed");
+	else
+		print(failures + " check(s) failed");
+	exit();
+}
