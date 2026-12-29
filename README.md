@@ -38,7 +38,8 @@ include/            one .nvgt per CAEpy .py module, plus achievement, audioutils
                     collider,
                     dice, dlg_seens, door, downloader, events_and_parcers, grid_cursor, hip,
                     joystick_helpers,
-                    game_object, hazard, map, music_system, platform_map, scoreboard, wall_tones,
+                    game_map, game_object, hazard, map, music_system, platform_map, scoreboard,
+                    wall_tones,
                     weapons, weapons_simple and game_skeleton
 examples/sound_maze/ a small playable game built on the framework
 examples/game_skeleton/ the skeleton game, with its sounds
@@ -898,6 +899,49 @@ overlapping platforms and which one wins, wall and wallbuilding detection and th
 the step sound path and a moved root, all four bounce directions and a facing that is not one, a step
 on the floor, into a wall and off the map, clearing, and the original's free functions. It needs no
 audio device: the map is given no pool.
+
+## game_map
+
+Platforms, walls and zones on top of NVGT's own `coordinate_map`. **`coordinate_map` is an engine
+type**, not a library: it is in NVGT's reference under Game World, with `coordinate_map::add_area()`
+and `coordinate_map_area` in the engine itself, so this module needs no vendored dependency and no
+include.
+
+This is a class that shipped inside a game, with its public surface kept as it was, because the point
+of it is that the copies in the games can be swapped for it mechanically rather than rewritten:
+
+- `platform(minx, maxx, y, tile, zone = "", priority = 0)` and the four-coordinate form.
+- `wall(minx, maxx, miny, maxy, type)`, which stores the tile `"wall"+type` at priority 1.
+- `is_wall(x, y)`, `enable_area(x, y, priority = -1)`, `disable_area(x, y, priority = -1)`.
+- `g[x, y]` for the tile, `g.opIndex(x, y, true)` for the zone, and `g.opIndex(x, y, 2)` for the area
+  handle itself.
+- `maxx` and `maxy` track a bounding box as platforms are added, with a ten unit margin on `maxy`.
+
+Three things it got wrong, each settled against the engine's own reference rather than guessed:
+
+- **Priority.** `get_area()`'s priority defaults to -1, which means "consider every area and return
+  the highest priority one", while 0 or more means "only areas below this priority". The original's
+  lookups passed three arguments and so got -1, which was right. Its `enable_area` and
+  `disable_area` passed their own argument, which defaulted to 0, and 0 finds nothing, so with the
+  default argument those two could never find an area at all. They default to -1 now.
+- **The wall test was a prefix.** `is_wall` tested `data1` with a prefix and `wall()` builds
+  `"wall"+type`, so any tile whose name began with "wall" read as a wall. Areas now carry their role
+  in `data3` (`"wall"` or `"floor"`) and the test compares that. Same trap as `platform_map`.
+- **The `opIndex` overload set** resolved a bare `0` between an `int` and a `bool` overload. Every
+  form goes through one private helper now, so adding an overload cannot change where a call lands.
+
+One thing added because the pair could not work without it: a disabled area is removed from the map,
+so a lookup cannot find it to put it back. `disable_area` remembers the areas it took out, and
+`enable_area` restores the one at that point. That keeps handles to unframed areas alive, which is
+bounded by how many a game disables.
+
+Kept as it was on purpose: the `platform()` parameters shadow the `maxx` and `maxy` fields they
+update, so named-argument calls still work, and the `maxy` margin is still ten.
+
+`tests/game_map_selftest.nvgt` covers 27 checks: empty map, floors, walls, a floor called
+"wallpaper" that must not read as a wall, zones, the area handle, priority order with a wall over a
+floor and the floor reachable underneath, disable and enable including an area that is not there,
+the bounding box and its margin, and reset. It needs no audio device and no window.
 
 ## map
 

@@ -1,0 +1,129 @@
+/* game_map.nvgt - platforms, walls and zones on top of NVGT's own coordinate_map.
+ *
+ * coordinate_map is an engine type, not a third-party library: it is the Game World section of
+ * NVGT's own reference, and `coordinate_map::add_area()` and `coordinate_map_area` are in the
+ * engine. So this file needs no vendored library and no include.
+ *
+ * The original was a class called game_map holding a coordinate_map by value, with two platform()
+ * overloads, wall(), is_wall(), enable_area(), disable_area() and an opIndex set that returns the
+ * tile, the zone or the area itself. The public surface is kept as it was, because the point of
+ * this module is that the copies of it in the games can be swapped for it mechanically.
+ *
+ * Three things the original got wrong, settled against the engine's own reference rather than
+ * guessed:
+ *
+ *   - get_area()'s priority argument defaults to -1, and -1 means "consider every area, return the
+ *     highest priority one"; 0 or more means "only areas with a priority lower than this", which
+ *     finds what is under the top area. The original's lookups passed only three arguments, so they
+ *     got -1 and found everything, which was right. Its enable_area() and disable_area() passed
+ *     their own `priority` argument, which defaulted to 0, and 0 considers only areas with a
+ *     priority below zero, so with the default argument those two functions could never find an
+ *     area at all. They default to -1 now, the same as a lookup.
+ *   - is_wall() tested data1 with a prefix, and wall() builds "wall"+type, so any tile whose name
+ *     began with "wall" read as a wall. Areas now carry their role in data3 ("wall" or "floor"), and
+ *     is_wall() compares that instead. This is the same prefix trap that bit platform_map.
+ *   - the opIndex overloads resolved a bare 0 literal between an int and a bool overload. They all
+ *     go through one private helper now, so adding an overload cannot change where a call lands.
+ *
+ * Kept as it was: the platform() parameters shadow the maxx and maxy fields they update (so a named
+ * argument call still works), the bounding box grows by a ten unit margin in maxy, and opIndex's
+ * three-argument form still returns the tile for 0, the zone for 1 and the area handle for anything
+ * else.
+ */
+
+class game_map {
+	coordinate_map m;
+	int maxx, maxy;
+	// Areas this map has taken out of itself, so enable_area() can put the same one back. An
+	// unframed area is not in the map any more, so a lookup cannot find it to restore it.
+	private coordinate_map_area@[] hidden_areas;
+
+	void reset() {
+		m.reset();
+		maxx = 0;
+		maxy = 0;
+		hidden_areas.resize(0);
+	}
+
+	// A platform one tile high.
+	void platform(int minx, int maxx, int y, string tile, string zone = "", int priority = 0) {
+		platform(minx, maxx, y, y, tile, zone, priority);
+	}
+
+	// A platform over a rectangle. The tile goes in data1, the zone in data2 and the role in data3.
+	void platform(int minx, int maxx, int miny, int maxy, string tile, string zone = "", int priority = 0) {
+		m.add_area(minx, maxx, miny, maxy, 0, 0, 0, any(tile), tile, zone, "floor", priority);
+		if(maxx > this.maxx) this.maxx = maxx;
+		if(maxy + 10 > this.maxy) this.maxy = maxy + 10;
+	}
+
+	// A wall of the given type, which becomes the tile name "wall"+type.
+	void wall(int minx, int maxx, int miny, int maxy, string type) {
+		m.add_area(minx, maxx, miny, maxy, 0, 0, 0, any("wall" + type), "wall" + type, "", "wall", 1);
+		if(maxx > this.maxx) this.maxx = maxx;
+		if(maxy + 10 > this.maxy) this.maxy = maxy + 10;
+	}
+
+	// True when the area at this point is a wall. Tested on the role stored with the area, not on
+	// the name, so a floor tile called "wallpaper" is a floor.
+	bool is_wall(int x, int y) {
+		coordinate_map_area@ a = area_at(x, y);
+		if(@a == null) return false;
+		return a.data3 == "wall";
+	}
+
+	// Remove the area at this point from the map, or put it back. -1 is "the highest priority area
+	// here", which is what a lookup uses; 0 or more means "only areas below that priority".
+	bool disable_area(int x, int y, int priority = -1) {
+		coordinate_map_area@ a = m.get_area(x, y, 0, priority);
+		if(@a == null) return false;
+		a.unframe();
+		hidden_areas.insert_last(@a);
+		return true;
+	}
+
+	bool enable_area(int x, int y, int priority = -1) {
+		// put back one this map removed here first, since it is no longer findable by a lookup
+		for(uint i = 0; i < hidden_areas.length(); i++) {
+			coordinate_map_area@ h = hidden_areas[i];
+			if(@h != null && h.is_in_area(x, y, 0)) {
+				h.reframe();
+				hidden_areas.remove_at(i);
+				return true;
+			}
+		}
+		coordinate_map_area@ a = m.get_area(x, y, 0, priority);
+		if(@a == null) return false;
+		a.reframe();
+		return true;
+	}
+
+	// The tile at a point: "" when there is no area there.
+	string opIndex(int x, int y) {
+		coordinate_map_area@ a = area_at(x, y);
+		if(@a == null) return "";
+		return a.data1;
+	}
+
+	// The zone at a point, when the caller asks for it.
+	string opIndex(int x, int y, bool zone) {
+		coordinate_map_area@ a = area_at(x, y);
+		if(@a == null) return "";
+		return zone ? a.data2 : a.data1;
+	}
+
+	// 0 is the tile, 1 the zone, anything else the area itself.
+	any@ opIndex(int x, int y, int mode) {
+		coordinate_map_area@ a = area_at(x, y);
+		if(@a == null) return "";
+		if(mode == 0) return a.data1;
+		if(mode == 1) return a.data2;
+		return @a;
+	}
+
+	// One place that asks the map what is here, so the overload set above cannot change where a
+	// call lands.
+	private coordinate_map_area@ area_at(int x, int y) {
+		return m.get_area(x, y, 0);
+	}
+}

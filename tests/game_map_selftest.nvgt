@@ -1,0 +1,86 @@
+/*
+game_map.nvgt selftest. Compile and run:
+  nvgt -I include tests/game_map_selftest.nvgt
+Needs no audio device and no window: it is coordinate_map, which is all arithmetic.
+*/
+#include "game_map.nvgt"
+
+int passed = 0;
+int failed = 0;
+
+void check(const string &in what, bool ok) {
+	if(ok) {
+		passed++;
+		print("PASS " + what);
+	} else {
+		failed++;
+		print("FAIL " + what);
+	}
+}
+
+void main() {
+	game_map g;
+
+	// nothing there yet
+	check("an empty map has no tile", g[5, 5] == "");
+	check("and nothing is a wall", !g.is_wall(5, 5));
+
+	// a floor platform
+	g.platform(0, 10, 0, 10, "grass");
+	check("the tile comes back", g[5, 5] == "grass");
+	check("a corner is inside", g[0, 0] == "grass");
+	check("outside is empty", g[11, 5] == "");
+	check("a floor is not a wall", !g.is_wall(5, 5));
+
+	// a wall, which is the tile "wall"+type at priority 1
+	g.wall(20, 30, 0, 10, "brick");
+	check("the wall has its tile", g[25, 5] == "wallbrick");
+	check("and it is a wall", g.is_wall(25, 5));
+
+	// the prefix bug: a floor whose name starts with "wall" must not read as a wall
+	g.platform(40, 50, 0, 10, "wallpaper");
+	check("a floor called wallpaper has its tile", g[45, 5] == "wallpaper");
+	check("and is not a wall", !g.is_wall(45, 5));
+
+	// zones
+	g.platform(60, 70, 0, 10, "stone", "cave");
+	check("the zone comes back when asked for", g.opIndex(65, 5, true) == "cave");
+	check("and the tile when not", g.opIndex(65, 5, false) == "stone");
+	check("the zone is empty where there is none", g.opIndex(5, 5, true) == "");
+
+	// the area handle, through the three-argument form
+	any@ area = g.opIndex(65, 5, 2);
+	check("the third form gives the area itself", area !is null);
+
+	// priority: a wall at priority 1 sits above a floor at priority 0, and the lookup finds the wall
+	game_map stacked;
+	stacked.platform(0, 10, 0, 10, "floor");
+	stacked.wall(0, 10, 0, 10, "iron");
+	check("the higher priority area wins a lookup", stacked[5, 5] == "walliron");
+	check("and it is the wall", stacked.is_wall(5, 5));
+	// asking below the wall's priority finds the floor under it
+	coordinate_map_area@ under = stacked.m.get_area(5, 5, 0, 1);
+	check("the floor underneath is reachable at a lower priority", @under != null && under.data1 == "floor");
+
+	// enable and disable, with the default priority, which the original could never match
+	check("the wall can be removed", stacked.disable_area(5, 5));
+	check("the floor shows through once it is gone", stacked[5, 5] == "floor");
+	check("and the wall is no longer a wall", !stacked.is_wall(5, 5));
+	check("it can be put back", stacked.enable_area(5, 5));
+	check("and the wall is a wall again", stacked.is_wall(5, 5));
+	check("removing an area that is not there is false", !stacked.disable_area(99, 99));
+
+	// the bounding box
+	game_map box;
+	box.platform(0, 12, 0, 20, "grass");
+	check("max x follows the platforms", box.maxx == 12);
+	check("max y carries its ten unit margin", box.maxy == 30);
+
+	// reset
+	box.reset();
+	check("reset empties the map", box[5, 5] == "");
+	check("reset clears the bounds", box.maxx == 0 && box.maxy == 0);
+
+	print(passed + " checks passed, " + failed + " failed.");
+	if(failed == 0) print("ALL CHECKS PASSED");
+}
