@@ -1,0 +1,168 @@
+/*
+hip.nvgt - the Helpful Includes Pack, ported to NVGT.
+
+Original: Colton Hill, BGT dialect. His header says credit is not needed because the functions are
+simple. They are still his, so this file credits him and the README credits him too.
+
+What changed from his file, in short:
+- the string helpers it leaned on (string_split, string_replace, string_contains, string_left,
+  string_to_number) are engine built-ins in NVGT: split, replace, find, substr, parse_double.
+- file_get_contents and file_put_contents, and the FILE_WRITE and FILE_APPEND constants that went
+  with them, are NVGT built-ins. His wrappers are gone rather than ported.
+- beep_percentage is not here: the downloader in this repository already ships beep_percentage,
+  and audioutils covers the tone work. Its global sound handle also leaked.
+- the bugs listed in each comment below are fixed. The shapes and names are his.
+
+Every function here works on plain values: nothing in this file opens a window, makes a sound or
+needs an audio device, so it can be used and tested on a headless machine.
+*/
+
+/*
+percent
+Finds the percentage of the first value out of the second: 5 out of 10 is 50.
+Returns a double, so 1 out of 200 is 0.5.
+The original divided straight through; a second value of 0 now returns 0 instead of an
+infinite result.
+*/
+double percent(double n1, double n2)
+{
+	if(n2 == 0) return 0;
+	return (n1 / n2) * 100;
+}
+
+/*
+get_current_directory
+The directory of the running script, or of the executable when the script is compiled, with a
+trailing separator.
+Ported from his version, which picked the path with the same SCRIPT_COMPILED test and then
+split the string to rebuild the directory.
+*/
+string get_current_directory()
+{
+	string path = SCRIPT_COMPILED ? SCRIPT_EXECUTABLE : SCRIPT_CURRENT_FILE;
+	int forward = path.find_last_of("/");
+	int backward = path.find_last_of("\\");
+	int cut = forward > backward ? forward : backward;
+	if(cut == -1) return "";
+	return path.substr(0, cut + 1);
+}
+
+/*
+dict_to_ini
+Writes a dictionary to a file as key=value lines, one per key, separated by CRLF.
+Returns false when the dictionary is empty or the file cannot be written.
+*/
+bool dict_to_ini(dictionary@ dict, const string &in inifile)
+{
+	if(@dict is null || dict.get_size() == 0) return false;
+	string[]@ keys = dict.get_keys();
+	string towrite;
+	for(uint i = 0; i < keys.length(); i++)
+	{
+		string t;
+		dict.get(keys[i], t);
+		towrite += keys[i] + "=" + t;
+		if(i < keys.length() - 1) towrite += "\r\n";
+	}
+	return file_put_contents(inifile, towrite);
+}
+
+/*
+ini_to_dict
+Reads key=value lines from a file into a dictionary. Lines starting with ; are comments and are
+skipped. Sectioned ini files are not supported, as in the original.
+Returns false when the file is empty or cannot be read.
+
+Three bugs from the original are fixed:
+- it dropped the last key. The second loop ran while i < keys, and keys was set to the last
+  index rather than the count, so the final pair was never written.
+- its comment stripper removed lines while counting forward, so every removal also skipped the
+  line after it.
+- it split on "\r\n" only, so a file with plain newlines came back as one line. It now splits on
+  the newline and trims, which reads both endings.
+*/
+bool ini_to_dict(const string &in inifile, dictionary@ dict)
+{
+	if(@dict is null) return false;
+	string content = file_get_contents(inifile);
+	if(content == "") return false;
+	string[]@ lines = content.split("\n", false);
+	for(uint i = 0; i < lines.length(); i++)
+	{
+		string line = lines[i].trim_whitespace();
+		if(line == "" || line.starts_with(";")) continue;
+		int eq = line.find("=");
+		if(eq == -1) continue;
+		string key = line.substr(0, eq).trim_whitespace();
+		if(key == "") continue;
+		string value = line.substr(eq + 1).trim_whitespace();
+		dict.set(key, value);
+	}
+	return true;
+}
+
+/*
+average
+The average of an array of doubles, rounded to the second argument (2 decimal places by default).
+Send 0 for the second argument for a whole number.
+The original divided by the length without checking it; an empty array now returns 0.
+*/
+double average(double[]@ vals, int roundval = 2)
+{
+	if(@vals is null || vals.length() == 0) return 0;
+	double res = 0;
+	for(uint i = 0; i < vals.length(); i++) res = res + vals[i];
+	res = res / vals.length();
+	res = round(res, roundval);
+	return res;
+}
+
+/*
+dget_double, dget_string, dget_sd
+Read a value straight out of a dictionary without declaring a temporary first. dget_sd is for a
+value that is stored as a string, such as one loaded from an ini file, and converts it to a double.
+The dictionary is a handle in these versions; his took it by value, which copied the whole
+dictionary on every call.
+*/
+double dget_double(dictionary@ d, const string &in key)
+{
+	double temp = 0;
+	if(@d !is null) d.get(key, temp);
+	return temp;
+}
+
+string dget_string(dictionary@ d, const string &in key)
+{
+	string temp;
+	if(@d !is null) d.get(key, temp);
+	return temp;
+}
+
+double dget_sd(dictionary@ d, const string &in key)
+{
+	return parse_double(dget_string(d, key));
+}
+
+/*
+array_add_string, array_add_double
+Insert one array into another at an index and return the result. An index of -1, or an index past
+the end, inserts at the end.
+The originals compared the index against ret.length()-1 on an unsigned value, so an empty first
+array wrapped that bound round to a huge number and the index was taken as inside the array.
+The bound is now the length itself, so appending to an empty array lands at the end.
+*/
+string[] array_add_string(string[]@ ay1, string[]@ ay2, int index)
+{
+	string[] ret = ay1;
+	if(index < 0 || index > int(ret.length())) index = int(ret.length());
+	for(uint i = 0; i < ay2.length(); i++) ret.insert_at(index + int(i), ay2[i]);
+	return ret;
+}
+
+double[] array_add_double(double[]@ ay1, double[]@ ay2, int index)
+{
+	double[] ret = ay1;
+	if(index < 0 || index > int(ret.length())) index = int(ret.length());
+	for(uint i = 0; i < ay2.length(); i++) ret.insert_at(index + int(i), ay2[i]);
+	return ret;
+}

@@ -36,7 +36,7 @@ LICENSE) with the credits above kept intact.
 ```
 include/            one .nvgt per CAEpy .py module, plus achievement, audioutils, cards,
                     collider,
-                    dice, dlg_seens, door, downloader, events_and_parcers, grid_cursor,
+                    dice, dlg_seens, door, downloader, events_and_parcers, grid_cursor, hip,
                     game_object, hazard, map, music_system, scoreboard, wall_tones,
                     weapons, weapons_simple and game_skeleton
 examples/sound_maze/ a small playable game built on the framework
@@ -449,6 +449,51 @@ for.
 every edge and corner, a refused move that lands on an edge not being reported as one, holding a set
 position inside the grid, a grid with no size, and reset. It needs no window, no key press and no
 audio device.
+
+## hip: the Helpful Includes Pack
+
+Colton Hill's pack of small helpers, written in BGT, ported to NVGT. He asks for no credit because
+they are simple functions; they are still his, so this is his work and the Credit section says so.
+
+What is here: `percent`, `get_current_directory`, `dict_to_ini`, `ini_to_dict`, `average`,
+`dget_double`, `dget_string`, `dget_sd`, `array_add_string`, `array_add_double`. The names and the
+shapes are his.
+
+**Not ported, because NVGT already has them:** `file_get_contents`, `file_put_contents` and the
+`FILE_WRITE` and `FILE_APPEND` constants that went with them. Both functions are engine built-ins
+in this build, so his wrappers only added a layer. The string helpers his code leaned on
+(`string_split`, `string_replace`, `string_contains`, `string_left`, `string_to_number`) are built
+in too, as `split`, `replace`, `find`, `substr` and `parse_double`.
+
+**Not ported, because it is already in this repository:** `beep_percentage`. The downloader ships
+its own `include/beep_percentage.nvgt`, and `audioutils` covers the tone work. His version also held
+a global `sound` handle, which is the thing that cannot be created on a machine with no audio
+device.
+
+Bugs fixed, each marked in the source:
+
+- `ini_to_dict` dropped the last key. Its second loop ran while the index was under a bound taken
+  from the last index rather than the count.
+- `ini_to_dict` removed comment lines while counting forward, so every removal also skipped the line
+  after it, and its `continue` was outside the `if`, so it skipped every line it did not remove.
+- `ini_to_dict` split on `\r\n` only, so a file written with plain newlines read as one line. It
+  reads both endings now.
+- `dict_to_ini` and `ini_to_dict` took the dictionary by value, which copied the whole dictionary on
+  every call. They take a handle.
+- `average` divided by the length without checking it; an empty array returns 0.
+- `percent` divided straight through; a second value of 0 returns 0 instead of an infinite result.
+- `array_add_string` and `array_add_double` compared the index against `length() - 1` on an unsigned
+  value, so an empty first array wrapped that bound round and the index was taken as inside the
+  array. Appending to an empty array works now.
+- `file_get_contents` ignored whether the open succeeded, so a missing file returned an empty string
+  with no way to tell it from an empty file. That one is the engine's now, and the engine's version
+  reports the open.
+
+`tests/hip_selftest.nvgt` covers 29 checks: percentages including a zero divisor, averages including
+an empty array and a whole-number round, the directory of the running script, a dictionary round
+trip through a file including a key with an empty value, comment and blank lines, plain newlines,
+the last line not being dropped, a missing file, and inserting arrays at the end, in the middle, into
+an empty array and past the end. It needs no window, no key press and no audio device.
 
 ## dice
 

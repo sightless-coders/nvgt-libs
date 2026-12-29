@@ -1,0 +1,104 @@
+/*
+hip.nvgt selftest. Compile and run:
+  nvgt -I include tests/hip_selftest.nvgt
+Every check prints as it goes; the last line says how many passed.
+*/
+#include "hip.nvgt"
+
+int passed = 0;
+int failed = 0;
+
+void check(const string &in what, bool ok)
+{
+	if(ok)
+	{
+		passed++;
+		print("PASS " + what);
+	}
+	else
+	{
+		failed++;
+		print("FAIL " + what);
+	}
+}
+
+void main()
+{
+	// percent
+	check("percent 5 of 10", percent(5, 10) == 50);
+	check("percent 1 of 200 is 0.5", percent(1, 200) == 0.5);
+	check("percent of zero is zero, not infinity", percent(5, 0) == 0);
+	check("percent of a negative", percent(-5, 10) == -50);
+
+	// average
+	double[] vals = {1, 2, 3, 4};
+	check("average 1 2 3 4", average(vals) == 2.5);
+	double[] whole = {1, 2, 3};
+	check("average whole numbers", average(whole, 0) == 2);
+	double[] none;
+	check("average of nothing is zero", average(none) == 0);
+	double[] one = {7};
+	check("average of one value", average(one) == 7);
+
+	// get_current_directory
+	string dir = get_current_directory();
+	check("current directory is not empty", dir != "");
+	check("current directory ends with a separator", dir.substr(dir.length() - 1) == "/" || dir.substr(dir.length() - 1) == "\\");
+
+	// dict to ini and back
+	dictionary d;
+	d.set("name", "duck");
+	d.set("score", "12");
+	d.set("empty", "");
+	string inifile = "hip_selftest_tmp.ini";
+	check("write the dictionary", dict_to_ini(d, inifile));
+
+	dictionary back;
+	check("read the dictionary", ini_to_dict(inifile, back));
+	check("three keys came back, not two", back.get_size() == 3);
+	check("name survived", dget_string(back, "name") == "duck");
+	check("score survived", dget_string(back, "score") == "12");
+	check("a key with an empty value survived", dget_string(back, "empty") == "");
+	check("score as a number", dget_sd(back, "score") == 12);
+	check("a key that is not there reads as zero", dget_double(back, "missing") == 0);
+
+	// comments and plain newlines, which the original could not read
+	file f;
+	f.open("hip_selftest_tmp2.ini", "wb");
+	f.write("; a comment\nfirst=one\n\nsecond=two\n");
+	f.close();
+	dictionary plain;
+	check("read a file with plain newlines", ini_to_dict("hip_selftest_tmp2.ini", plain));
+	check("comments and blank lines were skipped", plain.get_size() == 2);
+	check("first is one", dget_string(plain, "first") == "one");
+	check("second is two, the last line is not dropped", dget_string(plain, "second") == "two");
+
+	dictionary empty;
+	check("an empty dictionary writes nothing", dict_to_ini(empty, "hip_selftest_tmp3.ini") == false);
+	dictionary missing;
+	check("a file that is not there reads false", ini_to_dict("hip_selftest_no_such_file.ini", missing) == false);
+
+	// array_add
+	string[] a1 = {"a", "b"};
+	string[] a2 = {"c", "d"};
+	string[] at_end = array_add_string(a1, a2, -1);
+	check("append at the end", at_end.length() == 4 && at_end[2] == "c" && at_end[3] == "d");
+	string[] in_middle = array_add_string(a1, a2, 1);
+	check("insert in the middle", in_middle.length() == 4 && in_middle[1] == "c" && in_middle[2] == "d" && in_middle[3] == "b");
+	string[] from_none;
+	string[] into_empty = array_add_string(from_none, a2, -1);
+	check("append to an empty array", into_empty.length() == 2 && into_empty[0] == "c");
+	string[] past_end = array_add_string(a1, a2, 99);
+	check("an index past the end appends", past_end.length() == 4 && past_end[3] == "d");
+	double[] n1 = {1, 2};
+	double[] n2 = {3, 4};
+	double[] nums = array_add_double(n1, n2, 1);
+	check("numbers insert in the middle", nums.length() == 4 && nums[1] == 3 && nums[2] == 4 && nums[3] == 2);
+
+	// tidy up
+	file_delete("hip_selftest_tmp.ini");
+	file_delete("hip_selftest_tmp2.ini");
+
+	print(passed + " checks passed, " + failed + " failed.");
+	if(failed == 0) print("ALL CHECKS PASSED");
+}

@@ -130,6 +130,14 @@ jobs:
           "$NVGT" -I include tests/grid_cursor_selftest.nvgt 2>&1 | tee /tmp/grid_cursor.log
           { echo '## Grid cursor selftest'; echo; echo '```'; tail -2 /tmp/grid_cursor.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run the hip selftest
+        env:
+          NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
+        run: |
+          set -o pipefail
+          "$NVGT" -I include tests/hip_selftest.nvgt 2>&1 | tee /tmp/hip.log
+          { echo '## Hip selftest'; echo; echo '```'; tail -2 /tmp/hip.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Run the door selftest
         env:
           NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
