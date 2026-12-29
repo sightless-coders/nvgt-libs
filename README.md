@@ -1180,6 +1180,13 @@ a track change restarts from the beginning.
 combinations exist off the disk, so it works with whatever pack is in that folder. With no stems,
 the calls that would play report failure rather than pretending, and everything else still works.
 
+**It also runs on a machine with no audio device.** Constructing a `sound` there throws, and the
+engine's second attempt in the same process does not throw again, it stops the program, so the
+module asks once, remembers the answer in `music_audio_unavailable`, and from then on every sound it
+would make is a null: the calls report failure, the state still records what was asked for, and the
+game keeps running. That is what lets its selftest run on a CI runner, and what keeps a game from
+dying on its second request for music.
+
 The API mirrors the ELIAS calls recovered from the original, so old call sites port unchanged:
 
 - `music.setup()` scans the folder. Call it once at startup.

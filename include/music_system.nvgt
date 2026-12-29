@@ -167,6 +167,11 @@ class music_clock {
 	}
 }
 
+/* Whether this process has refused to make a sound. The device belongs to the process, not to a
+ * music_system instance, so the answer is kept here: the first refusal can be caught, the second
+ * one kills the program, and a game that asks for music twice must not die on the second ask. */
+bool music_audio_unavailable = false;
+
 class music_system {
 	music_stem_index index;
 	music_clock clock;       // where in the stem we are, counted rather than asked for
@@ -231,7 +236,8 @@ class music_system {
 		if (!path.ends_with(".ogg")) path += ".ogg";
 		if (!file_exists(path)) return false;
 		if (@stinger != null) stinger.close();
-		@stinger = sound();
+		@stinger = make_sound();
+		if (@stinger == null) return false;
 		if (!stinger.load(path)) { @stinger = null; return false; }
 		stinger.volume = volume;
 		return stinger.play();
@@ -296,6 +302,24 @@ class music_system {
 
 	// --- internals ---
 
+	/* Creating a sound throws on a machine with no audio device ("failed to initialize sound
+	 * engine device -401"), and a game has to keep running there rather than stop at startup.
+	 * Every sound this module makes goes through here; null means this machine cannot play
+	 * audio, and the caller reports failure instead of pretending.
+	 *
+	 * It is asked once per process, not once per instance. The first sound on such a machine
+	 * throws something a script can catch, but the second one stops the process outright, so
+	 * nothing may ask twice: after one failure the answer is remembered, in a module-level
+	 * flag because the audio device is the process's, and every later request is a null
+	 * without trying. */
+	sound@ make_sound() {
+		if (music_audio_unavailable) return null;
+		sound@ made;
+		try { @made = sound(); } catch { @made = null; }
+		if (@made == null) music_audio_unavailable = true;
+		return made;
+	}
+
 	// Crossfade to `path`, entering at `offset` ms.
 	bool swap(const string&in path, uint64 offset, uint64 fade_ms) {
 		if (!file_exists(path)) return false;
@@ -305,7 +329,8 @@ class music_system {
 			@outgoing = @current;    // hold it open while it fades out
 			outgoing.set_fade(volume, MUSIC_SILENT, fade_ms);
 		}
-		sound@ fresh = sound();
+		sound@ fresh = make_sound();
+		if (@fresh == null) return false;
 		if (!fresh.load(path)) return false;
 		// a looping stem is shorter than a long session, so the position wraps round it
 		if (fresh.length > 0 and offset >= uint64(fresh.length))
