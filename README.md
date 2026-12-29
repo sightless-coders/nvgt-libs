@@ -1425,3 +1425,37 @@ nvgt -I include tests/bgtcompat_selftest.nvgt
 25 checks, run by CI on every push beside the library selftest. The names carry a `bgt_` prefix
 because the CAEpy modules here already define `string_left`, `string_to_number` and friends, and a
 compatibility layer that collides with the library beside it is worse than none.
+
+## The legacy_sound plugin test
+
+`tests/legacy_sound_selftest.nvgt` checks NVGT's own `legacy_sound` plugin, the BASS era sound
+system the engine still ships so older projects keep running. It is the one test here that loads a
+plugin, so it is not in the same shape as the others.
+
+Two pragmas, and the second is the interesting one:
+
+- `#pragma plugin legacy_sound` loads the plugin, which registers its own `sound`, `mixer`,
+  `sound_environment` and `pack` classes in place of the engine's.
+- `#pragma namespace sound upcoming` moves NVGT's own sound subsystem into the `upcoming`
+  namespace. Without it the two registrations collide and the script does not compile at all
+  ("Name conflict. 'sound_default_pack' is a virtual property"), so the plain `sound s;` in NVGT's
+  sample is the **legacy** class and not the engine's. That is what the sample did not say, and the
+  test asserts it rather than assuming it: `set_position` with nine arguments exists only on the
+  legacy class, and the engine's class has no such member.
+
+The plugin needs BASS on the loader path. `liblegacy_sound.so` links `libbass`, `libbass_fx` and
+`libbassmix`, and without them the plugin fails to load with "failed to load plugin" before any of
+this matters:
+
+```
+LD_LIBRARY_PATH=<nvgt directory>/lib nvgt -I include tests/legacy_sound_selftest.nvgt
+```
+
+The wav it loads is `tests/sounds/legacy_sound_tone.wav`, found beside the test with `find_files`,
+rather than the `C:/windows/media/ding.wav` the original sample used. The test creates and reads a
+legacy `pack` as well, which needs no audio device at all.
+
+What it can check on a machine with no audio: 13 checks. What it cannot: loading and playing the
+wav, because BASS cannot create a stream without a device. That one is reported as a SKIP with the
+reason, not quietly passed, and the same call fails for an ogg and for the engine's own class,
+which reports "failed to initialize sound engine device".

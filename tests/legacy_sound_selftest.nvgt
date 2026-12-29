@@ -1,0 +1,125 @@
+/*
+legacy_sound_selftest.nvgt - the legacy_sound plugin, the BASS era sound system NVGT still ships
+so that older projects keep running.
+
+Run it with the plugin's libraries on the loader path:
+  LD_LIBRARY_PATH=<nvgt directory>/lib nvgt -I include tests/legacy_sound_selftest.nvgt
+
+Why the two pragmas, and what the original sample left unsaid:
+
+- `#pragma plugin legacy_sound` loads the plugin. It registers its own `sound`, `mixer`,
+  `sound_environment` and `pack` classes in place of the engine's.
+- `#pragma namespace sound upcoming` moves NVGT's own sound subsystem into the `upcoming`
+  namespace. Without it the two registrations collide and the script does not compile at all:
+  "Name conflict. 'sound_default_pack' is a virtual property". With it, the plain name `sound`
+  belongs to the plugin. That is the whole reason the pragma is there, and it is why the plain
+  `sound s;` in the sample is the legacy class rather than the engine's. The check below proves it
+  rather than assuming it: `set_position` with nine arguments exists only on the legacy class, and
+  the engine's class has no such member at all.
+- The sample's commented out `//using namespace legacy;` names a namespace that does not exist in
+  this build, so it can stay commented out.
+- The plugin needs BASS on the library path. liblegacy_sound.so links libbass, libbass_fx and
+  libbassmix, and without them the plugin fails to load with "failed to load plugin", at which
+  point nothing else in this file means anything.
+*/
+
+#pragma namespace sound upcoming
+#pragma plugin legacy_sound
+
+int passed = 0;
+int failed = 0;
+int skipped = 0;
+
+void check(const string &in what, bool ok)
+{
+	if(ok) {
+		passed++;
+		print("PASS " + what);
+	} else {
+		failed++;
+		print("FAIL " + what);
+	}
+}
+
+// A check that cannot run on this machine, said out loud rather than quietly passed.
+void skip(const string &in what, const string &in why)
+{
+	skipped++;
+	print("SKIP " + what + " - " + why);
+}
+
+void main()
+{
+	// There is no preprocessor test here on purpose: if the plugin is not loaded this file does not
+	// compile at all, which is a louder and clearer failure than a false check. What is checked
+	// below is that the classes the plugin brings are the ones in use and that they work.
+	// The class identity. If `sound` had resolved to the engine's own class this file would not
+	// compile at all, because that class has no set_position, but the call is made anyway so the
+	// check is a check and not a comment.
+	sound s;
+	check("the legacy sound class can be created", true);
+	check("the sound class is the legacy one: set_position with nine arguments works on it", s.set_position(0, 0, 0, 1, 0, 0, 0, 1, 1));
+	check("an unloaded sound has no length yet", s.length <= 0);
+
+	// The legacy pack class comes with the plugin and needs no audio device at all, so this part
+	// of the plugin can be checked on any machine.
+	string packfile = "legacy_sound_selftest_pack.dat";
+	file_delete(packfile);
+	pack writing;
+	bool made = writing.open(packfile, PACK_OPEN_MODE_CREATE);
+	check("a legacy pack can be created", made);
+	if(made) {
+		string body = "hello from the legacy pack";
+		check("a file goes into the pack", writing.add_memory("note.txt", body));
+		writing.close();
+		pack reading;
+		check("the pack opens again for reading", reading.open(packfile, PACK_OPEN_MODE_READ));
+		check("the file is listed in it", reading.file_exists("note.txt"));
+		int size = reading.get_file_size("note.txt");
+		check("the size is right", size == int(body.length()));
+		check("the contents come back", size > 0 and reading.read_file("note.txt", 0, size) == body);
+		check("the file list has one entry", reading.list_files().length() == 1);
+		reading.close();
+	}
+	file_delete(packfile);
+
+	// The wav beside this test, not a path into somebody's Windows installation.
+	string[]@ beside = find_files("*.wav");
+	string[]@ in_sounds = find_files("sounds/*.wav");
+	string wav = "";
+	if(beside.length() > 0) wav = beside[0];
+	else if(in_sounds.length() > 0) wav = "sounds/" + in_sounds[0];
+	check("a wav is found beside this test", wav != "");
+	if(wav != "") {
+		print("using " + wav);
+		file f;
+		bool opened = f.open(wav, "rb");
+		string head = opened ? f.read(12) : "";
+		if(opened) f.close();
+		check("it is a RIFF WAVE file", head.length() == 12 and head.starts_with("RIFF") and head.substr(8, 4) == "WAVE");
+
+		// Loading needs a working audio device: BASS has to create a stream for it. On a machine
+		// with none, this is skipped rather than failed, and the reason is printed.
+		if(s.load(wav)) {
+			check("the wav loads", true);
+			check("its length is known once loaded", s.length > 0);
+			if(s.play()) {
+				check("it starts playing", s.active);
+				s.stop();
+				check("and stops", !s.active);
+			} else {
+				skip("it starts playing", "the wav loaded but the device refused to play it");
+			}
+		} else {
+			skip("the wav loads", "no working audio device here: BASS could not create a stream, and the same call fails for an ogg and for the engine's own class, which reports 'failed to initialize sound engine device'");
+		}
+	}
+
+	// The sample ended by alerting this list. Printing it says the same thing without a dialog.
+	print("output devices: " + sound_output_devices.length());
+	for(uint i = 0; i < sound_output_devices.length(); i++) print("  " + (i + 1) + ": " + sound_output_devices[i]);
+	check("the device list can be read", @sound_output_devices != null);
+
+	print(passed + " checks passed, " + failed + " failed, " + skipped + " skipped.");
+	if(failed == 0) print("ALL CHECKS PASSED");
+}

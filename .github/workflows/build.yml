@@ -234,6 +234,16 @@ jobs:
           "$NVGT" -I include tests/audioutils_selftest.nvgt 2>&1 | tee /tmp/audioutils.log
           { echo '## Audio utilities selftest'; echo; echo '```'; tail -2 /tmp/audioutils.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run the legacy sound plugin selftest
+        env:
+          NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
+        run: |
+          set -o pipefail
+          # the legacy_sound plugin links BASS, which lives beside the engine
+          export LD_LIBRARY_PATH="$(dirname "$NVGT")/lib:$LD_LIBRARY_PATH"
+          "$NVGT" -I include tests/legacy_sound_selftest.nvgt 2>&1 | tee /tmp/legacysound.log
+          { echo '## Legacy sound plugin selftest'; echo; echo '```'; tail -2 /tmp/legacysound.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Build the example for Windows
         env:
           NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
