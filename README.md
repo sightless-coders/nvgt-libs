@@ -36,7 +36,7 @@ LICENSE) with the credits above kept intact.
 ```
 include/            one .nvgt per CAEpy .py module, plus achievement, audioutils, cards,
                     collider,
-                    dice, door,
+                    dice, dlg_seens, door,
                     game_object, hazard, map, music_system, scoreboard, wall_tones,
                     weapons, weapons_simple and game_skeleton
 examples/sound_maze/ a small playable game built on the framework
@@ -231,6 +231,67 @@ the rectangle, the listener being the player, interaction speaking once with onl
 held and in the right order, a silent object, a textless object, the fallback to a plain
 collider's text, a missing object entry, destroying everything, and a host with no pool or no
 speaker still interacting without throwing.
+
+## dlg_seens
+
+The accessible dialog layer: speak a message and wait for the reader, and show a message of
+several lines one line at a time.
+
+- `dlg(message, timeout=-1)` speaks it and waits. `c` copies it to the clipboard, any arrow
+  hears it again, enter or `a` dismisses it, and a timeout of 0 or more ends the wait on its
+  own.
+- `mdlg(messages)` shows a multi-line message: open, scroll and close sounds if a sound hook
+  is wired, enter moves to the next line and closes on the last one, and left and right (or
+  up and down) move back and forward between lines, so a line that went by too fast can be
+  heard again. `c` copies the line being shown.
+- `dlgplay(file, enableenter=true, fade=false, fadetime=40)` plays a sound and lets enter (or
+  `a`) skip it, fading out over `fadetime` milliseconds per step when `fade` is on.
+
+Nothing has to be provided by the host script: speech is `screen_reader_speak` and the
+clipboard is `clipboard_set_text`, both built into NVGT. Two hooks change that: `dlg_say`
+(how a line is spoken) and `dlg_sound` (how a dialog sound is played). Both are function
+handles, so a host wires its own in one line:
+
+```
+#include "dlg_seens.nvgt"
+
+sound_pool p;
+
+void my_dlg_sound(const string&in file) {
+	p.play_stationary(file, false);
+}
+
+void main() {
+	dlg_sound = @my_dlg_sound;
+	dlg("Saved. Press c to copy this message.");
+	mdlg("Line one\r\nLine two\r\nLine three");
+}
+```
+
+Without a `dlg_sound` the dialogs are silent, and the sound names are never opened:
+`sounds/dlg/copy.ogg`, `open.ogg`, `scroll.ogg` and `close.ogg`.
+
+What changed from the original:
+
+- A message was split on `\r\n` only, so one written with plain newlines came out as a
+  single line with the open, scroll and close sounds around it. It splits on `\r\n`, `\n`
+  and `\r` now, and drops empty lines, which have nothing to say.
+- `mdlg` was forward only, each line a fresh `dlg`, so a line that went past could not be
+  heard again. The line being shown lives in `dlg_lines` and left and right move between
+  lines; `dlg`'s own speaking and copying are used rather than nesting `dlg` calls.
+- It used a global `p` and a global `speak` that it never declared, so it could not compile on
+  its own and the error pointed at this file rather than at the missing piece. It needs
+  nothing from the host now, and the two hooks above are optional.
+- It spoke "Copied" before calling the clipboard. It copies first and says "Copied" or
+  "Could not copy" from the result, so a failure is not reported as a success.
+- `a` to advance was tested with `key_down`, which is true for as long as the key is held, so
+  holding `a` through consecutive dialogs skipped several at once. It is `key_pressed` now,
+  which is true only on the press, and the same goes for skipping a sound in `dlgplay`.
+
+`tests/dlg_seens_selftest.nvgt` covers what runs headless: splitting on every newline form,
+and the walk through a message in both directions. Speech, key handling and sound playback
+are not covered and cannot be here: there is no audio device, no screen reader in CI, and
+nothing presses keys.
 
 ## dice
 

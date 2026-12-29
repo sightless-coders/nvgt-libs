@@ -1,0 +1,95 @@
+// dlg_seens_selftest.nvgt - headless checks for the dialog layer.
+// Run with: nvgt -I include tests/dlg_seens_selftest.nvgt
+//
+// What is not covered, and cannot be from here: the talking, the key handling and the sound
+// playback. This machine has no audio device, no screen reader is attached in CI, and nothing
+// presses keys. What is checked is the part that decides what is said and which line is being
+// shown, which is where the bugs were: a message that never split, and a walk through it that
+// only went forward.
+#include "../include/dlg_seens.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok) {
+	if (ok)
+		print("PASS " + name);
+	else {
+		print("FAIL " + name);
+		failures++;
+	}
+}
+
+void check_line(string name, string got, string want) {
+	check(name + " (" + got + ")", got == want);
+}
+
+void main() {
+	// splitting, on every newline form a message can arrive with
+	string[] crlf = dlg_split_lines("one\r\ntwo\r\nthree");
+	check("CRLF splits into three lines", crlf.length() == 3);
+	check_line("CRLF first line", crlf.length() > 0 ? crlf[0] : "?", "one");
+	check_line("CRLF last line", crlf.length() > 2 ? crlf[2] : "?", "three");
+
+	string[] lf = dlg_split_lines("one\ntwo\nthree");
+	check("plain newlines split into three lines", lf.length() == 3);
+	check_line("plain newline second line", lf.length() > 1 ? lf[1] : "?", "two");
+
+	string[] cr = dlg_split_lines("one\rtwo");
+	check("a lone carriage return splits", cr.length() == 2);
+	check_line("lone carriage return second line", cr.length() > 1 ? cr[1] : "?", "two");
+
+	string[] mixed = dlg_split_lines("one\r\ntwo\nthree\rfour");
+	check("mixed newline forms split into four lines", mixed.length() == 4);
+
+	string[] blank = dlg_split_lines("one\r\n\r\ntwo");
+	check("an empty line is dropped", blank.length() == 2);
+	check_line("the line after an empty one survives", blank.length() > 1 ? blank[1] : "?", "two");
+
+	string[] single = dlg_split_lines("only one line");
+	check("a single line stays one line", single.length() == 1);
+
+	check("an empty message has no lines", dlg_split_lines("").length() == 0);
+
+	// the walk through a message: forward with enter, back with left, both ways round
+	dlg_lines l("first\nsecond\nthird");
+	check("the walk starts on line 1", l.position() == 1);
+	check_line("the walk starts with the first line", l.current(), "first");
+	check("there is no line before the first", !l.has_previous());
+	check("left on the first line does nothing", !l.previous());
+	check_line("left on the first line stays put", l.current(), "first");
+
+	check("enter moves to the second line", l.next());
+	check_line("the second line is current", l.current(), "second");
+	check("the position follows", l.position() == 2);
+
+	check("left moves back", l.previous());
+	check_line("back on the first line", l.current(), "first");
+
+	check("enter to the second line again", l.next());
+	check("enter to the third line", l.next());
+	check_line("the third line is current", l.current(), "third");
+	check("the last line has nothing after it", !l.has_next());
+	check("enter on the last line does nothing", !l.next());
+	check_line("enter on the last line stays put", l.current(), "third");
+
+	// the whole point of the change: a line that went by can be heard again
+	check("left from the last line", l.previous());
+	check("left again to the first line", l.previous());
+	check_line("a line that was passed can be reached again", l.current(), "first");
+
+	// right is the same as enter for moving forward
+	check("right moves forward", l.next());
+	check_line("right moved to the second line", l.current(), "second");
+
+	dlg_lines empty("");
+	check("an empty message has no lines to walk", empty.empty());
+	check_line("an empty message has nothing to say", empty.current(), "");
+	check("an empty message cannot move on", !empty.next());
+
+	// the hooks are what a host wires in, so they have to exist and start empty
+	check("a speaker is wired by default", dlg_say !is null);
+	check("no sound is wired by default", dlg_sound is null);
+
+	print(failures == 0 ? "ALL CHECKS PASSED" : (failures + " CHECK(S) FAILED"));
+	exit(failures);
+}

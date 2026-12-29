@@ -1,0 +1,168 @@
+/* dlg_seens.nvgt - the accessible dialog layer: dlg, mdlg, dlgplay.
+ *
+ * A message is spoken, and the reader can hear it again, copy it to the clipboard and
+ * dismiss it. mdlg does the same for a message of several lines and lets you move back to
+ * a line you have already passed.
+ *
+ * NVGT - NonVisual Gaming Toolkit
+ * This software is provided "as-is", without any express or implied warranty.
+ *
+ * What a host script must provide: nothing. Speech goes through screen_reader_speak and the
+ * clipboard through clipboard_set_text, both built in. Two hooks are there if you want to
+ * change that:
+ *
+ *   dlg_say    speaks a line. Defaults to screen_reader_speak(text, true).
+ *   dlg_sound  plays a dialog sound. Defaults to nothing, so the dialogs are silent.
+ *
+ * To give the dialogs their sounds, wire your own pool in before you start:
+ *
+ *   void my_dlg_sound(const string&in file) { p.play_stationary(file, false); }
+ *   void main() {
+ *       dlg_sound = @my_dlg_sound;
+ *       dlg("Hello");
+ *   }
+ *
+ * The sound files are asked for by name and are never opened here: sounds/dlg/copy.ogg,
+ * sounds/dlg/open.ogg, sounds/dlg/scroll.ogg and sounds/dlg/close.ogg.
+ */
+
+funcdef void dlg_say_fn(const string&in text);
+funcdef void dlg_sound_fn(const string&in filename);
+
+void dlg_default_say(const string&in text) {
+    screen_reader_speak(text, true);
+}
+
+dlg_say_fn@ dlg_say = @dlg_default_say;
+dlg_sound_fn@ dlg_sound = null;
+
+void dlg_play_sound(const string&in filename) {
+    if (dlg_sound !is null)
+        dlg_sound(filename);
+}
+
+/* Splits a message into the lines to show. A message can arrive with \r\n, \n or \r between
+ * its lines, so all three are treated the same. Empty lines are dropped: there is nothing to
+ * say for one, and they would otherwise be a stop on the way through with no speech. */
+string[]@ dlg_split_lines(const string&in message) {
+    // replace() returns the new string in this build; it does not change the one it is
+    // called on, so the result has to be taken.
+    string text = message.replace("\r\n", "\n");
+    text = text.replace("\r", "\n");
+    return text.split("\n", false);
+}
+
+/* Which line of a message is being shown. Kept apart from the talking so it can be tested
+ * without a keyboard. */
+class dlg_lines {
+    string[] lines;
+    int index = 0;
+
+    dlg_lines(const string&in message) {
+        lines = dlg_split_lines(message);
+    }
+    uint count() { return lines.length(); }
+    bool empty() { return lines.length() == 0; }
+    string current() { return empty() ? "" : lines[index]; }
+    int position() { return index + 1; }
+    bool has_next() { return index + 1 < int(lines.length()); }
+    bool has_previous() { return index > 0; }
+    bool next() {
+        if (!has_next()) return false;
+        index++;
+        return true;
+    }
+    bool previous() {
+        if (!has_previous()) return false;
+        index--;
+        return true;
+    }
+}
+
+/* Speaks one line and waits. c copies it to the clipboard, any arrow hears it again, enter
+ * or a dismisses it. Returns true if it was dismissed, false if the timeout ran out.
+ * The copy happens before anything is said about it, so a copy that failed is not reported
+ * as a success. */
+bool dlg_wait(const string&in line, int timeout=-1) {
+    timer timeouter;
+    while (true) {
+        if (timeout > -1 && timeouter.elapsed >= timeout)
+            return false;
+        if (key_pressed(KEY_C)) {
+            bool copied = clipboard_set_text(line);
+            dlg_play_sound("sounds/dlg/copy.ogg");
+            dlg_say(copied ? "Copied" : "Could not copy");
+        }
+        if (key_pressed(KEY_LEFT) || key_pressed(KEY_RIGHT) || key_pressed(KEY_UP) || key_pressed(KEY_DOWN))
+            dlg_say(line);
+        if (key_pressed(KEY_RETURN) || key_pressed(KEY_A))
+            return true;
+        wait(5);
+    }
+    return false;
+}
+
+/* Speaks a message and waits for it to be dismissed. */
+void dlg(const string&in message, int timeout=-1) {
+    dlg_say(message);
+    dlg_wait(message, timeout);
+}
+
+/* Shows a message of several lines, one at a time. Enter moves to the next line, and on the
+ * last line it closes the message. Left and right move back and forward between lines, so a
+ * line that went by too fast can be heard again. c copies the line being shown. */
+void mdlg(const string&in messages) {
+    dlg_lines lines(messages);
+    if (lines.empty())
+        return;
+    dlg_play_sound("sounds/dlg/open.ogg");
+    dlg_say(lines.current());
+    while (true) {
+        if (key_pressed(KEY_C)) {
+            bool copied = clipboard_set_text(lines.current());
+            dlg_play_sound("sounds/dlg/copy.ogg");
+            dlg_say(copied ? "Copied" : "Could not copy");
+        }
+        if (key_pressed(KEY_LEFT) || key_pressed(KEY_UP)) {
+            if (lines.previous()) {
+                dlg_play_sound("sounds/dlg/scroll.ogg");
+                dlg_say(lines.current());
+            }
+        }
+        if (key_pressed(KEY_RIGHT) || key_pressed(KEY_DOWN)) {
+            if (lines.next()) {
+                dlg_play_sound("sounds/dlg/scroll.ogg");
+                dlg_say(lines.current());
+            }
+        }
+        if (key_pressed(KEY_RETURN) || key_pressed(KEY_A)) {
+            if (!lines.next())
+                break;
+            dlg_play_sound("sounds/dlg/scroll.ogg");
+            dlg_say(lines.current());
+        }
+        wait(5);
+    }
+    dlg_play_sound("sounds/dlg/close.ogg");
+}
+
+/* Plays a sound and waits for it to finish, or for enter (or a) to skip it. With fade on,
+ * skipping fades the sound out over fadetime milliseconds per step instead of cutting it. */
+void dlgplay(const string&in dlgsound, bool enableenter=true, bool fade=false, int fadetime=40) {
+    sound dlgaudio;
+    dlgaudio.load(dlgsound);
+    dlgaudio.play();
+    while (dlgaudio.playing) {
+        wait(5);
+        if (enableenter && (key_pressed(KEY_RETURN) || key_pressed(KEY_A))) {
+            if (fade) {
+                while (dlgaudio.volume >= -40) {
+                    dlgaudio.volume = dlgaudio.volume - 2;
+                    wait(fadetime);
+                }
+            }
+            dlgaudio.stop();
+            break;
+        }
+    }
+}
