@@ -261,6 +261,23 @@ void main()
 	float[]@ gated_zero = downsample_zeros(source, 0);
 	check("the gating with a factor of zero keeps everything", gated_zero.length() == source.length() and gated_zero[1] == 1.0);
 
+	// the sixth argument of adsr_envelope: a sample rate written where the curve now sits.
+	// The overload has to give exactly what the seven-argument call gives, and not what the
+	// 44100 default gives, or the hazard is still there.
+	float[]@ long_buffer = tone(20000, 1.0);
+	float[]@ named = adsr_envelope(long_buffer, 100, 0, 1, 0, 2.0, 48000);
+	float[]@ positional = adsr_envelope(long_buffer, 100, 0, 1, 0, 48000);
+	float[]@ wrong_rate = adsr_envelope(long_buffer, 100, 0, 1, 0, 2.0, 44100);
+	bool same = named.length() == positional.length();
+	if (same)
+		for (uint i = 0; i < named.length(); i++)
+			if (named[i] != positional[i]) { same = false; break; }
+	check("a sample rate as the sixth argument is the sample rate", same);
+	bool differs = false;
+	for (uint i = 0; i < named.length(); i++)
+		if (named[i] != wrong_rate[i]) { differs = true; break; }
+	check("and it is not the 44100 default", differs);
+
 	print("---");
 	if (failures == 0)
 		print("all checks passed");

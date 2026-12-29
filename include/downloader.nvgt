@@ -1,0 +1,162 @@
+/* downloader.nvgt - download a file to disk with spoken progress.
+ *
+ *     #include "downloader.nvgt"
+ *
+ *     void main() {
+ *         plugin_load("nvgt_curl");
+ *         string result = dl_file("https://example.com/thing.zip", "thing.zip");
+ *     }
+ *
+ * Needs two things from the host: the nvgt_curl plugin, which is what provides
+ * `internet_request`, and a speaker. audioutils.nvgt is included here for the beeps.
+ *
+ * Speech goes through `dl_say`, which defaults to screen_reader_speak. A host that already has
+ * its own speak function wires it in one line:
+ *
+ *     void my_speak(const string&in text) { ... }
+ *     void main() { dl_say = @my_speak; ... }
+ *
+ * Keys while it runs: space speaks the percentage, 1 the file size, 2 how much is downloaded,
+ * 3 how much is left, m mutes or unmutes the progress beeps, h repeats the help, escape cancels.
+ *
+ * What dl_file returns: "finished" only when the server answered with a 2xx status. Anything
+ * else is a distinct failure, so a bad URL or a refused connection cannot look like a completed
+ * download: "failed: no response" when the request never got an answer, "failed: HTTP <code>"
+ * when the server answered with an error status, "timeout" when the optional timeout ran out,
+ * and "canceled" when escape was pressed.
+ */
+
+#include "audioutils.nvgt"
+
+funcdef void dl_say_fn(const string&in text);
+
+void dl_default_say(const string&in text) {
+    screen_reader_speak(text, true);
+}
+
+dl_say_fn@ dl_say = @dl_default_say;
+
+/* Bytes as "MB (KB)", both rounded the same way every time, and never negative. */
+string dl_size_text(double bytes) {
+    if (bytes != bytes or bytes < 0)
+        bytes = 0;
+    return round(bytes / 1024.0 / 1024.0, 2) + " MB (" + round(bytes / 1024.0, 0) + " KB)";
+}
+
+/* What is left, worked out from the bytes and not from two separately rounded numbers, so it
+ * cannot come out negative or fractional. */
+string dl_remaining_text(double total, double done) {
+    double left = total - done;
+    if (left != left or left < 0)
+        left = 0;
+    return dl_size_text(left);
+}
+
+/* The pitch a percentage maps to: 110 Hz at nothing downloaded, doubling every 25 percent, so
+ * 440 at half and 1760 at the end. */
+uint dl_beep_frequency(double percent) {
+    if (percent != percent or percent < 0)
+        percent = 0;
+    percent = clamp(round(percent, 0), 0.0, 100.0);
+    return uint(110 * pow(2, percent / 25.0));
+}
+
+/* One blip, built once and pitched for each percentage, rather than a new sound for every step:
+ * a download used to create and destroy up to a hundred of them. */
+sound@ progress_sound;
+
+void beep_percentage(double val) {
+    if (val != val or val < 0)
+        return;
+    if (progress_sound is null) {
+        float[]@ samples = triangle_wave(110, 50, 0.5, 48000);
+        samples = adsr_envelope(samples, 5, 0, 1, 5, 2.0, 48000);
+        @progress_sound = push_audio(samples, 48000);
+    }
+    if (progress_sound is null)
+        return;
+    progress_sound.pitch = float(dl_beep_frequency(val)) / 110.0 * 100.0;
+    progress_sound.play();
+}
+
+string dl_file(string url, string disk_file, bool quiet=false, string msg="Downloading. Press Space for percentage, 1 2 and 3 keys for detailed progress, or escape to cancel. Press m to mute or unmute progress beeps. Press h to read this help message again.", int timeout=0)
+{
+    internet_request r(url, disk_file);
+    if (!quiet)
+        dl_say(msg);
+    double last_percentage = 0;
+    int progbeeps = 1;
+    string status;
+    timer clock;
+    while (r.complete != true)
+    {
+        wait(5);
+        if (timeout > 0 and clock.elapsed >= timeout * 1000)
+        {
+            status = "timeout";
+            if (!quiet)
+                dl_say("Download timed out after " + timeout + " seconds.");
+            return status;
+        }
+        if (r.download_percent == r.download_percent and r.download_percent >= 0 and r.download_percent - last_percentage >= 1)
+        {
+            if (progbeeps == 1 and r.download_percent > 0)
+                beep_percentage(r.download_percent);
+            last_percentage = r.download_percent;
+        }
+        if (key_pressed(KEY_ESCAPE))
+        {
+            status = "canceled";
+            dl_say(status);
+            return status;
+        }
+        if (key_pressed(KEY_1))
+            dl_say("File size: " + dl_size_text(r.download_size));
+        if (key_pressed(KEY_2))
+            dl_say("Total downloaded: " + dl_size_text(r.bytes_downloaded));
+        if (key_pressed(KEY_3))
+            dl_say("Total remaining: " + dl_remaining_text(r.download_size, r.bytes_downloaded));
+        if (key_pressed(KEY_H))
+            dl_say(msg);
+        if (key_pressed(KEY_M))
+        {
+            if (progbeeps == 1)
+            {
+                progbeeps = 0;
+                dl_say("Progress beeps muted.");
+            }
+            else if (progbeeps == 0)
+            {
+                progbeeps = 1;
+                dl_say("Progress beeps unmuted.");
+            }
+        }
+        if (key_pressed(KEY_SPACE))
+        {
+            if (r.download_percent == r.download_percent and r.download_percent >= 0)
+                dl_say(round(r.download_percent, 0) + " percent downloaded");
+            else
+                dl_say("Download progress not available yet");
+        }
+    }
+    // The request is complete, which says nothing about whether it worked: a refused connection
+    // completes too. Only a 2xx status is a download.
+    int code = r.status_code;
+    if (code >= 200 and code < 300)
+    {
+        status = "finished";
+        if (!quiet)
+            dl_say("Download finished.");
+    }
+    else if (code == 0)
+    {
+        status = "failed: no response";
+        dl_say("Download failed. The server did not answer.");
+    }
+    else
+    {
+        status = "failed: HTTP " + code;
+        dl_say("Download failed with HTTP status " + code + ".");
+    }
+    return status;
+}

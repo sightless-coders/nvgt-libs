@@ -36,7 +36,7 @@ LICENSE) with the credits above kept intact.
 ```
 include/            one .nvgt per CAEpy .py module, plus achievement, audioutils, cards,
                     collider,
-                    dice, dlg_seens, door,
+                    dice, dlg_seens, door, downloader,
                     game_object, hazard, map, music_system, scoreboard, wall_tones,
                     weapons, weapons_simple and game_skeleton
 examples/sound_maze/ a small playable game built on the framework
@@ -292,6 +292,53 @@ What changed from the original:
 and the walk through a message in both directions. Speech, key handling and sound playback
 are not covered and cannot be here: there is no audio device, no screen reader in CI, and
 nothing presses keys.
+
+## downloader
+
+Download a file to disk with spoken progress, the same way a blind user needs it: the
+percentage on demand, the sizes on demand, beeps that rise with progress, and escape to cancel.
+
+- `dl_file(url, disk_file, quiet=false, msg=..., timeout=0)`: runs the download and returns what
+  happened. `"finished"` only when the server answered with a 2xx status. `"failed: no
+  response"` when the request never got an answer, `"failed: HTTP <code>"` when the server
+  answered with an error status, `"timeout"` when the optional timeout in seconds ran out (0,
+  the default, means no timeout), `"canceled"` when escape was pressed.
+- Keys while it runs: space speaks the percentage, `1` the file size, `2` how much is
+  downloaded, `3` how much is left, `m` mutes or unmutes the beeps, `h` repeats the help.
+- `beep_percentage(percent)`: a short triangle blip whose pitch rises with the percentage, from
+  110 Hz to 1760 Hz. The blip is built once and pitched, not rebuilt for every step.
+
+It needs two things from the host: the **nvgt_curl** plugin, which is what provides
+`internet_request`, and a speaker. Speech goes through `dl_say`, which defaults to
+`screen_reader_speak`; a host with its own speak function wires it in a line:
+`dl_say = @my_speak;`. `audioutils.nvgt` is included by the module for the beeps.
+
+```
+#include "downloader.nvgt"
+
+void main() {
+	plugin_load("nvgt_curl");
+	string result = dl_file("https://example.com/thing.zip", "thing.zip", false, "", 300);
+	if (result != "finished")
+		screen_reader_speak("Download did not finish: " + result, true);
+}
+```
+
+What changed from the original: the `adsr_envelope` call passed the sample rate in the curve's
+position, so the blip was shaped by a curve of 48000 and rendered at 44100; it passes both
+now. A completed request used to return `"finished"` whatever had happened, so a bad URL or a
+refused connection reported as a finished download; the status code decides now. The
+remaining-size line rounded megabytes and kilobytes differently, so it could come out negative
+and fractional; the bytes are subtracted first and formatted the same way as the others. There
+was no overall timeout, so a stalled transfer with nobody at the keyboard hung for ever; there
+is an optional one. And the beeps built a new sound for every percent step, up to a hundred
+created and destroyed in one download; one blip is built and pitched now.
+
+`tests/downloader_selftest.nvgt` covers the size text, the remaining text and the pitch
+mapping, all of which are pure functions. It cannot cover a real download, the keys, the speech
+or the beeps: `internet_request` comes from the plugin, which is not present in CI, and
+creating a sound needs an audio device. The selftest defines that class's documented shape so
+the module still compiles there.
 
 ## dice
 
@@ -999,6 +1046,20 @@ void main() {
   `push_audio` needs it in this build; it is useful on its own.
 - `push_audio(data_or_bytes)` and `push_audio(sound, data_or_bytes)`: a sound object with the
   audio already in it.
+
+**Changed signature: `adsr_envelope`'s sixth argument is the curve, not the sample rate.**
+When the curve was added it went in front of the sample rate, so
+`adsr_envelope(data, attack, decay, sustain, release, sr)` now reads that sixth argument as a
+curve: the envelope comes out almost flat and the sound renders at 44100 instead of your rate.
+That is a break that builds cleanly and sounds wrong, so it is spelled out here. An integer or
+`uint` sample rate in that position is recognised and treated as the sample rate (there is an
+overload for it, and the selftest pins it). A `float` sample rate and a curve of `0` cannot be
+told apart, so write either of these when it matters:
+
+```
+adsr_envelope(tone, 10, 50, 0.7, 200, 2.0, 48000);       // curve then sample rate
+adsr_envelope(tone, attack: 10, decay: 50, sustain: 0.7, release: 200, sr: 48000);
+```
 
 **Frequencies at and above the sample rate.** A wave above half the sample rate cannot be
 represented, so the frequency is clamped to Nyquist: asking for 30 kHz at 44.1 kHz gives the

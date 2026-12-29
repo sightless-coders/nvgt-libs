@@ -106,6 +106,14 @@ jobs:
           "$NVGT" -I include tests/dlg_seens_selftest.nvgt 2>&1 | tee /tmp/dlg_seens.log
           { echo '## Dialog layer selftest'; echo; echo '```'; tail -2 /tmp/dlg_seens.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run the downloader selftest
+        env:
+          NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
+        run: |
+          set -o pipefail
+          "$NVGT" -I include tests/downloader_selftest.nvgt 2>&1 | tee /tmp/downloader.log
+          { echo '## Downloader selftest'; echo; echo '```'; tail -2 /tmp/downloader.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Run the door selftest
         env:
           NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
