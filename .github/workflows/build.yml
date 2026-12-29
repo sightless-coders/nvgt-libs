@@ -258,13 +258,13 @@ jobs:
           "$NVGT" -I include tests/dynamic_menu_pro_selftest.nvgt 2>&1 | tee /tmp/dynmenu.log
           { echo '## Dynamic menu selftest'; echo; echo '```'; tail -2 /tmp/dynmenu.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Run the dynamic menu selftest against the newer item class
+      - name: Run the dynamic menu selftest against the largest item class
         env:
           NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
         run: |
           set -o pipefail
           rm -rf /tmp/itemshape && cp -r include /tmp/itemshape
-          cp tests/shapes/with_activate/dynamic_menu_item.nvgt /tmp/itemshape/
+          cp tests/shapes/full_item/dynamic_menu_item.nvgt /tmp/itemshape/
           "$NVGT" -I /tmp/itemshape tests/dynamic_menu_pro_selftest.nvgt 2>&1 | tee /tmp/dynmenu2.log
           { echo '## Dynamic menu selftest, newer item class'; echo; echo '```'; tail -2 /tmp/dynmenu2.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 

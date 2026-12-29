@@ -6,18 +6,18 @@
  * where they are, so this module is the stand-in for a game that has neither, and
  * dynamic_menu_pro.nvgt includes it by that name.
  *
- * The class is the older of the two shapes this menu travelled in: option holds the text or the file
- * name, is_filename says which, name is what is spoken or shown, and letter is the key first-letter
- * navigation matches. The family's newer shape adds an activate field; the menu does not read it,
- * because the flag lives in the menu's own array and a host that has the field keeps it untouched.
- * tests/shapes/with_activate holds the newer shape, and CI runs the same selftest against both.
+ * This is the smallest of the three shapes the class travelled in: option holds the text or the file
+ * name, is_filename says which, and name is what is spoken or shown. The other two shapes add a
+ * letter field and an activate field, in either combination. The menu reads none of those: the letter
+ * and the activate flag live in the menu's own arrays, so a host that has them keeps them untouched
+ * and a host that does not still works. tests/shapes/full_item holds the largest shape, and CI runs
+ * the same selftest against both.
  */
 
 class dynamic_menu_item {
 	string option;
 	bool is_filename;
 	string name;
-	string letter;
 }
 
 // The per-item callback. A non-zero return ends the menu and becomes its result.

@@ -379,14 +379,16 @@ keep the item class in a file of its own and declare the callback in their entry
 has neither gets both from here, and `dynamic_menu_pro.nvgt` includes the item module by name, so a
 game that already has one keeps its own.
 
-The item class comes in two shapes in the games that carry it: the older one with `option`,
-`is_filename`, `name` and `letter`, and a newer one that adds `activate`. The module reads neither.
-Whether choosing an item fires it straight away is kept in the menu's own `item_activate` array,
-because a module that read the item's field could not compile against the older shape, and 39 folders
-in the collection have it. A host that sets the item's own field would be ignored; nothing in the
-collection does, since the only code that ever touched that field is the menu copies this replaces.
-`tests/shapes/with_activate/dynamic_menu_item.nvgt` is the newer shape and CI runs the same selftest
-against both, so the behaviour is proven with and without the field.
+The item class comes in three shapes in the games that carry it: `option`, `is_filename` and `name`
+alone; those plus `letter`; and those plus both `letter` and `activate`. The module reads none of the
+extra fields. The letter and the flag whether choosing an item fires it straight away are kept in the
+menu's own `item_letter` and `item_activate` arrays, because a module that read them from the item
+could not compile against a host whose class lacks them, and most of the collection is in one of the
+older shapes. A host that sets those fields itself would be ignored; nothing in the collection does,
+since the only code that ever touched them is the menu copies this replaces.
+
+`include/dynamic_menu_item.nvgt` is the smallest shape and `tests/shapes/full_item` is the largest,
+and CI runs the same selftest against both, so the behaviour is proven with and without the fields.
 
 **One speech call instead of five.** The original kept five screen reader objects and picked one at
 runtime. NVGT has a single `screen_reader_speak(text, interrupt)` that goes wherever the player's
@@ -459,7 +461,7 @@ int choice = menu.run_extended("Main menu", true, 1, true);
 
 `tests/dynamic_menu_pro_selftest.nvgt` runs 46 checks and needs no window, no key press and no audio
 device: the item list and its names, the letter from a filename, from text, from a given key and
-from no text at all, the activate flag round trip through the menu's own array, `reset(true)`
+from no text at all, the activate flag and the letter round trip through the menu's own arrays, `reset(true)`
 clearing the sounds and the three flags it used to leave, a partial reset keeping the settings, the pan mapping at one item and at five, the sound guard on an
 empty name, a missing file and a file that is there, an inert fader, and the speech mode and hook
 setters. What it cannot check is the menu loop itself, which needs keys, and any actual speech or

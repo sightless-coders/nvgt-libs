@@ -1,0 +1,19 @@
+/* dynamic_menu_item.nvgt, the largest shape, for the second half of the selftest run.
+
+The family's item class travelled in three shapes: option, is_filename and name alone; those three
+plus a letter; and those three plus both letter and activate. The menu reads none of the extra fields,
+because it keeps the letter and the activate flag in its own arrays. CI copies this file over the
+include directory's copy and runs the same selftest, so the same behaviour is proven against a host
+class that carries both fields.
+ */
+
+class dynamic_menu_item {
+	string option;
+	bool is_filename;
+	bool activate;
+	string name;
+	string letter;
+}
+
+// The per-item callback. A non-zero return ends the menu and becomes its result.
+funcdef int menu_callback(dynamic_menu_pro@, string);

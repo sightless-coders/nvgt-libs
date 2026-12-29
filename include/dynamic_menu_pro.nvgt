@@ -153,11 +153,13 @@ class dynamic_menu_pro {
 	bool running;
 	int menu_position;
 	dynamic_menu_item[] item_list;
-	// Whether choosing an item fires straight away, kept here rather than in the item class. The
-	// family's item class has an activate field and an older variant of it does not, and a module that
-	// reads the item's field cannot compile against the older one. Nothing in the collection reads or
-	// writes the field outside the menu copies this replaces, so keeping it here costs nothing.
+	// Two per-item values the family kept in the item class and this menu keeps here instead: whether
+	// choosing the item fires it straight away, and the letter a player types to reach it. The item
+	// class travelled in three shapes (with both fields, with only the letter, with neither), and a
+	// module that reads either field cannot compile against a host whose class lacks it. Nothing in
+	// the collection reads or writes those fields outside the menu copies this replaces.
 	bool[] item_activate;
+	string[] item_letter;
 	string multichar;
 	timer multichar_timer;
 
@@ -242,7 +244,8 @@ class dynamic_menu_pro {
 		// The original took filename[0], which is out of bounds on an empty name. The letter comes from
 		// the item's own text instead, which is what a player types to reach it.
 		string source = (filename.is_empty() ? name : filename);
-		item_list[new_index].letter = (key.is_empty() ? dmp_lower(dmp_left(source, 1)) : dmp_lower(key));
+		item_letter.resize(new_index + 1);
+		item_letter[new_index] = (key.is_empty() ? dmp_lower(dmp_left(source, 1)) : dmp_lower(key));
 		return new_index + 1;
 	}
 
@@ -263,8 +266,8 @@ class dynamic_menu_pro {
 
 	// The letter a player types to reach an item, which is what first-letter navigation matches.
 	string get_item_letter(int item) {
-		if(item < 1 || item > item_list.length()) return "";
-		return item_list[item - 1].letter;
+		if(item < 1 || item > int(item_letter.length())) return "";
+		return item_letter[item - 1];
 	}
 
 	int get_position() {
@@ -360,6 +363,7 @@ class dynamic_menu_pro {
 		running = false;
 		item_list.resize(0);
 		item_activate.resize(0);
+		item_letter.resize(0);
 		menu_position = 0;
 		multichar = "";
 		music_fade.active = false;
@@ -637,7 +641,8 @@ class dynamic_menu_pro {
 	void speak_focused_item(sound@ internal_sound) {
 		if(menu_position < 1 || menu_position > item_list.length()) return;
 		dynamic_menu_item@ it = item_list[menu_position - 1];
-		string secondary = (speak_letter && !it.letter.is_empty() ? " " + it.letter : "");
+		string letter = get_item_letter(menu_position);
+		string secondary = (speak_letter && !letter.is_empty() ? " " + letter : "");
 		if(it.is_filename) {
 			if(@internal_sound == null) return;
 			if(!internal_sound.load(dmp_fn(it.option))) return;
