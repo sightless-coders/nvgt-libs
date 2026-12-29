@@ -36,7 +36,7 @@ LICENSE) with the credits above kept intact.
 ```
 include/            one .nvgt per CAEpy .py module, plus achievement, audioutils, cards,
                     collider,
-                    dice, dlg_seens, door, downloader, events_and_parcers,
+                    dice, dlg_seens, door, downloader, events_and_parcers, grid_cursor,
                     game_object, hazard, map, music_system, scoreboard, wall_tones,
                     weapons, weapons_simple and game_skeleton
 examples/sound_maze/ a small playable game built on the framework
@@ -420,6 +420,35 @@ unknown-variable conditions, loading a file with both line endings, the action l
 the rule that a failed condition does not consume the event, and re-arming. It does not cover
 sound: a `plsound` action needs an audio device this machine does not have, so no test file here
 has one, and the text actions are captured through the hook rather than spoken.
+
+## grid_cursor
+
+A cursor that moves around a grid of rows and columns, for a blind player. The whole skill in a grid
+game is knowing where you are and where the edge is, so it says both: the position on every move,
+and which edge refused a move that could not be made.
+
+- `grid_cursor(rows, columns)`: starts at row 1, column 1. A grid of 0 or less is held to 1 by 1,
+  because a grid with no position has nothing to stand on.
+- `move(direction)` with `UP`, `DOWN`, `LEFT`, `RIGHT`: true when the cursor moved, false when the
+  edge refused it, and `hit_edge` holds the same answer afterwards.
+- `position_text()`: "Row 2, column 3". `edge_text()`: "Top edge", "Left edge", and the four corners
+  by name. `announce()` speaks one or the other, so a refused move is not the same sound as standing
+  still.
+- `set_position(row, column)` holds the position inside the grid; `reset()` returns to the start.
+- Speech goes through the `grid_say` hook, which defaults to `screen_reader_speak`. A host with its
+  own speak function wires it in one line: `@grid_say = @my_say;`.
+
+`examples/grid_cursor/grid_cursor_demo.nvgt` is the demo: arrows move, enter says what is selected,
+escape quits.
+
+This is not `map.nvgt`: that is a one-dimensional surface with tile types and footstep sounds, and
+`cards.nvgt` is card games. Neither has a cursor that walks rows and columns, which is what this is
+for.
+
+`tests/grid_cursor_selftest.nvgt` covers the starting position, movement in all four directions,
+every edge and corner, a refused move that lands on an edge not being reported as one, holding a set
+position inside the grid, a grid with no size, and reset. It needs no window, no key press and no
+audio device.
 
 ## dice
 

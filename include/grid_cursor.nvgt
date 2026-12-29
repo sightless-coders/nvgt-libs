@@ -1,0 +1,125 @@
+/* grid_cursor.nvgt - a cursor that moves around a grid of rows and columns, for a blind player.
+ *
+ * The whole skill in a grid game is knowing where you are and where the edge is, so this says both:
+ * the position on every move, and a distinct word when a move was refused because the cursor is
+ * already against that edge. Pressing up in the top row is not the same information as staying
+ * still and saying the same position again.
+ *
+ *     #include "grid_cursor.nvgt"
+ *
+ *     void main() {
+ *         grid_cursor c(10, 30);
+ *         c.move(RIGHT);
+ *         c.announce();            // "Row 1, column 2"
+ *     }
+ *
+ * Speech goes through `grid_say`, which defaults to screen_reader_speak. A host with its own speak
+ * or dialog function wires it in one line: `@grid_say = @my_say;`.
+ *
+ * NVGT - NonVisual Gaming Toolkit
+ * This software is provided "as-is", without any express or implied warranty.
+ */
+
+funcdef void grid_say_fn(const string&in text);
+
+void grid_default_say(const string&in text) {
+    screen_reader_speak(text, true);
+}
+
+grid_say_fn@ grid_say = @grid_default_say;
+
+enum grid_direction {
+    UP = 1,
+    DOWN = 2,
+    LEFT = 3,
+    RIGHT = 4
+}
+
+class grid_cursor {
+    int rows = 1;
+    int columns = 1;
+    int row = 1;        // 1-based, as it is spoken
+    int column = 1;     // 1-based
+    bool hit_edge = false;  // whether the last move was refused
+
+    grid_cursor(int rows = 1, int columns = 1) {
+        // a grid with no rows or columns has no position to stand on, so it is at least 1 by 1
+        this.rows = rows < 1 ? 1 : rows;
+        this.columns = columns < 1 ? 1 : columns;
+        reset();
+    }
+
+    void reset() {
+        row = 1;
+        column = 1;
+        hit_edge = false;
+    }
+
+    // Puts the cursor somewhere, held inside the grid.
+    void set_position(int new_row, int new_column) {
+        row = new_row < 1 ? 1 : (new_row > rows ? rows : new_row);
+        column = new_column < 1 ? 1 : (new_column > columns ? columns : new_column);
+        hit_edge = false;
+    }
+
+    bool at_top() { return row <= 1; }
+    bool at_bottom() { return row >= rows; }
+    bool at_left() { return column <= 1; }
+    bool at_right() { return column >= columns; }
+
+    /* Moves one step. True when the cursor moved, false when the edge refused it, and hit_edge
+     * holds the same answer so a caller can ask afterwards. */
+    bool move(grid_direction direction) {
+        hit_edge = false;
+        if (direction == UP) {
+            if (at_top()) { hit_edge = true; return false; }
+            row--;
+            return true;
+        }
+        if (direction == DOWN) {
+            if (at_bottom()) { hit_edge = true; return false; }
+            row++;
+            return true;
+        }
+        if (direction == LEFT) {
+            if (at_left()) { hit_edge = true; return false; }
+            column--;
+            return true;
+        }
+        if (direction == RIGHT) {
+            if (at_right()) { hit_edge = true; return false; }
+            column++;
+            return true;
+        }
+        return false;
+    }
+
+    string position_text() {
+        return "Row " + row + ", column " + column;
+    }
+
+    // Which edge stopped the last move, for the caller that wants to say it itself.
+    string edge_text() {
+        if (at_top() and at_left()) return "Top left corner";
+        if (at_top() and at_right()) return "Top right corner";
+        if (at_bottom() and at_left()) return "Bottom left corner";
+        if (at_bottom() and at_right()) return "Bottom right corner";
+        if (at_top()) return "Top edge";
+        if (at_bottom()) return "Bottom edge";
+        if (at_left()) return "Left edge";
+        if (at_right()) return "Right edge";
+        return "";
+    }
+
+    /* Speaks where the cursor is, or that it could not move and which edge it was against. */
+    void announce() {
+        if (hit_edge) {
+            string edge = edge_text();
+            if (edge != "") {
+                grid_say(edge + ". " + position_text() + ".");
+                return;
+            }
+        }
+        grid_say(position_text() + ".");
+    }
+}

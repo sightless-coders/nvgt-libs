@@ -1,0 +1,33 @@
+/* grid_cursor.nvgt - move a cursor around a grid with the arrow keys.
+ *
+ * The demo the module exists for: arrows move, enter says what is selected, escape quits. Every
+ * move speaks the position, and a move that the edge refused says which edge instead of repeating
+ * the same position with no explanation.
+ *
+ *     nvgt -I ../../include grid_cursor.nvgt
+ */
+#include "grid_cursor.nvgt"
+
+const int ROWS = 10;
+const int COLUMNS = 30;
+
+void main() {
+	show_window("Grid cursor");
+	grid_cursor cursor(ROWS, COLUMNS);
+
+	screen_reader_speak("Grid cursor, " + ROWS + " rows by " + COLUMNS + " columns. " + cursor.position_text() + ".", true);
+
+	while (true) {
+		// 5 ms is the wait NVGT's own examples use in a key loop: long enough not to spin the CPU,
+		// short enough that a held key still feels immediate
+		wait(5);
+		if (key_pressed(KEY_UP)) { cursor.move(UP); cursor.announce(); }
+		if (key_pressed(KEY_DOWN)) { cursor.move(DOWN); cursor.announce(); }
+		if (key_pressed(KEY_LEFT)) { cursor.move(LEFT); cursor.announce(); }
+		if (key_pressed(KEY_RIGHT)) { cursor.move(RIGHT); cursor.announce(); }
+		if (key_pressed(KEY_RETURN)) {
+			screen_reader_speak("You've selected the option at " + cursor.position_text() + ".", true);
+		}
+		if (key_pressed(KEY_ESCAPE)) exit();
+	}
+}

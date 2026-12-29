@@ -1,0 +1,115 @@
+// grid_cursor_selftest.nvgt - headless checks for the grid cursor.
+// Run with: nvgt -I include tests/grid_cursor_selftest.nvgt
+//
+// Everything here is the cursor's own state and the words it would say, captured through the
+// grid_say hook instead of being spoken. Nothing needs a window, a key press or an audio device.
+#include "../include/grid_cursor.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok) {
+	if (ok)
+		print("PASS " + name);
+	else {
+		print("FAIL " + name);
+		failures++;
+	}
+}
+
+void check_text(string name, string got, string want) {
+	check(name + " (" + got + ")", got == want);
+}
+
+string said = "";
+
+void test_say(const string&in text) {
+	said += text + "|";
+}
+
+void main() {
+	@grid_say = @test_say;
+
+	// a new cursor stands at the first row and column
+	grid_cursor c(10, 30);
+	check("it starts at row 1", c.row == 1);
+	check("it starts at column 1", c.column == 1);
+	check_text("and says so", c.position_text(), "Row 1, column 1");
+
+	// moving, in all four directions
+	check("right moves", c.move(RIGHT));
+	check("to column 2", c.column == 2);
+	check("and is not an edge", !c.hit_edge);
+	check("down moves", c.move(DOWN));
+	check("to row 2", c.row == 2);
+	check("up moves back", c.move(UP));
+	check("to row 1", c.row == 1);
+	check("left moves back", c.move(LEFT));
+	check("to column 1", c.column == 1);
+
+	// the edges: refused, flagged, and named
+	said = "";
+	check("up in the top row is refused", !c.move(UP));
+	check("and it is flagged", c.hit_edge);
+	check("and the position did not change", c.row == 1);
+	c.announce();
+	// a corner is named as a corner, which is more use than the edge alone
+	check_text("and it names the corner it is in", said, "Top left corner. Row 1, column 1.|");
+
+	said = "";
+	c.set_position(10, 1);
+	check("down in the bottom row is refused", !c.move(DOWN));
+	c.announce();
+	check_text("and it names the bottom left corner", said, "Bottom left corner. Row 10, column 1.|");
+
+	said = "";
+	c.set_position(1, 30);
+	check("right in the last column is refused", !c.move(RIGHT));
+	c.announce();
+	check_text("and it names the top right corner", said, "Top right corner. Row 1, column 30.|");
+
+	said = "";
+	c.set_position(5, 1);
+	check("left in the first column is refused", !c.move(LEFT));
+	c.announce();
+	check_text("and it says left edge", said, "Left edge. Row 5, column 1.|");
+
+	// a move that worked is not reported as an edge, even when it lands on one
+	said = "";
+	c.set_position(2, 1);
+	check("left into the edge column is refused", !c.move(LEFT));
+	check("up to the top row works", c.move(UP));
+	c.announce();
+	check_text("and it says the position, not the edge", said, "Row 1, column 1.|");
+
+	// corners are named as corners
+	said = "";
+	c.set_position(1, 1);
+	c.move(UP);
+	c.announce();
+	check_text("the top left corner names itself", said, "Top left corner. Row 1, column 1.|");
+
+	// setting a position holds it inside the grid
+	c.set_position(-5, 999);
+	check("a row above the grid is held to the first", c.row == 1);
+	check("a column past the end is held to the last", c.column == 30);
+
+	// a grid with no size still has one position
+	grid_cursor tiny(0, 0);
+	check("a zero grid is one row", tiny.rows == 1);
+	check("a zero grid is one column", tiny.columns == 1);
+	check("and cannot move up", !tiny.move(UP));
+	check("or right", !tiny.move(RIGHT));
+
+	// reset
+	c.set_position(4, 4);
+	c.reset();
+	check("reset returns to the first position", c.row == 1 and c.column == 1);
+	check("and clears the edge flag", !c.hit_edge);
+
+	// the words
+	check_text("a plain position", c.position_text(), "Row 1, column 1");
+	check("the hook is wired by default", grid_say !is null);
+
+	print(failures == 0 ? "ALL CHECKS PASSED" : (failures + " CHECK(S) FAILED"));
+	exit(failures);
+}
