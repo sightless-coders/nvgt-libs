@@ -1,0 +1,241 @@
+// hazard_selftest.nvgt - headless checks for the hazards.
+// Run with: nvgt -I include tests/hazard_selftest.nvgt
+// The pool records instead of playing and the host stands in for a game, so this needs no
+// audio device and no game.
+#include "../include/hazard.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok) {
+	if (ok) print("PASS " + name);
+	else { print("FAIL " + name); failures++; }
+}
+
+class recording_pool : sound_pool {
+	recording_pool() { super(100); }
+	int next_id = 1;
+	int play2d_calls = 0;
+	int stationary_calls = 0;
+	int destroy_calls = 0;
+	int destroys_of_nothing = 0;
+	int range_calls = 0;
+	int position_calls = 0;
+	int listener_calls = 0;
+	string last_file = "";
+	string sound_order = "";
+	float rec_listener_x = -1;
+	float rec_listener_y = -1;
+	float last_sound_x = -1;
+	float last_sound_y = -1;
+	int last_left = -999, last_right = -999, last_back = -999, last_forward = -999;
+	array<int> live;
+
+	int play_2d(string filename, float listener_x, float listener_y, float sound_x, float sound_y, bool looping, bool persistent = false) {
+		play2d_calls++;
+		last_file = filename;
+		rec_listener_x = listener_x;
+		rec_listener_y = listener_y;
+		last_sound_x = sound_x;
+		last_sound_y = sound_y;
+		int id = next_id++;
+		live.insert_last(id);
+		return id;
+	}
+
+	int play_stationary(string filename, bool looping, bool persistent = false) {
+		stationary_calls++;
+		last_file = filename;
+		sound_order += filename + "|";
+		int id = next_id++;
+		live.insert_last(id);
+		return id;
+	}
+
+	bool update_sound_2d(int slot, int x, int y) {
+		position_calls++;
+		last_sound_x = float(x);
+		last_sound_y = float(y);
+		return true;
+	}
+
+	bool update_sound_range_2d(int slot, int left_range, int right_range, int backward_range, int forward_range) {
+		range_calls++;
+		last_left = left_range;
+		last_right = right_range;
+		last_back = backward_range;
+		last_forward = forward_range;
+		return true;
+	}
+
+	void update_listener_2d(float listener_x, float listener_y, double rotation = 0.0) {
+		listener_calls++;
+		rec_listener_x = listener_x;
+		rec_listener_y = listener_y;
+	}
+
+	bool destroy_sound(int slot) {
+		destroy_calls++;
+		int at = live.find(slot);
+		if (at < 0) { destroys_of_nothing++; return false; }
+		live.remove_at(at);
+		return true;
+	}
+}
+
+// a host that kills at once, so the checks do not have to wait
+class test_host : hazard_host {
+	recording_pool@ sounds;
+	double px = 0;
+	double py = 0;
+	int kills = 0;
+	int deaths = 0;
+	int platforms = 0;
+	double platform_minx = 0, platform_maxx = 0, platform_miny = 0, platform_maxy = 0;
+	string platform_kind = "";
+
+	test_host(recording_pool@ s) { @sounds = s; }
+
+	sound_pool@ pool() { return sounds; }
+	double player_x() { return px; }
+	double player_y() { return py; }
+	void on_hazard(double minx, double maxx, double miny, double maxy, const string&in type) { kills++; }
+	void killed() { deaths++; }
+	void spawn_platform(double minx, double maxx, double miny, double maxy, const string&in kind) {
+		platforms++;
+		platform_minx = minx;
+		platform_maxx = maxx;
+		platform_miny = miny;
+		platform_maxy = maxy;
+		platform_kind = kind;
+	}
+}
+
+// a host that keeps the default death sequence
+class default_host : hazard_host {
+	recording_pool@ sounds;
+	double px = 0;
+	double py = 0;
+	int deaths = 0;
+
+	default_host(recording_pool@ s) { @sounds = s; }
+
+	sound_pool@ pool() { return sounds; }
+	double player_x() { return px; }
+	double player_y() { return py; }
+	void killed() { deaths++; }
+}
+
+// a host with no pool at all
+class bare_host : hazard_host {
+	double px = 0;
+	double py = 0;
+	int kills = 0;
+	double player_x() { return px; }
+	double player_y() { return py; }
+	void on_hazard(double minx, double maxx, double miny, double maxy, const string&in type) { kills++; }
+}
+
+void main() {
+	recording_pool pool;
+	test_host host(pool);
+	host.px = 0;
+	host.py = 0;
+
+	// spawning
+	spawn_hazard(host, 200, 300, 400, 460, "lava");
+	check("the hazard was added", hazards.length() == 1);
+	check("the hazard has a looping sound", hazards[0].hazard_sound >= 0);
+	check("the sound is the hazard's own", pool.last_file == "hazardlava.ogg");
+	check("the listener is the player", pool.rec_listener_x == 0 && pool.rec_listener_y == 0);
+	check("the sound sits on the rectangle", pool.last_sound_x == 200 && pool.last_sound_y == 400);
+	check("the range is the rectangle's width", pool.last_left == 0 && pool.last_right == 100);
+	check("the range is the rectangle's height", pool.last_back == 0 && pool.last_forward == 60);
+	check("the game was asked for a platform", host.platforms == 1 && host.platform_kind == "hazard");
+	check("the platform is the rectangle", host.platform_minx == 200 && host.platform_maxx == 300 && host.platform_miny == 400 && host.platform_maxy == 460);
+	check("the hazard is armed", hazards[0].armed && !hazards[0].triggered);
+	check("hazard_at finds the rectangle", hazard_at(250, 430));
+	check("hazard_at does not find the outside", !hazard_at(100, 100));
+
+	// outside the rectangle nothing happens
+	host.px = 100;
+	host.py = 100;
+	hazardcheck(host);
+	check("a step outside does not kill", host.kills == 0);
+	check("a step outside does not mark it spent", !hazards[0].triggered);
+
+	// the sound stays on the rectangle while the player moves
+	int ranges_before = pool.range_calls;
+	int positions_before = pool.position_calls;
+	host.px = 150;
+	hazardcheck(host);
+	host.px = 180;
+	host.py = 420;
+	hazardcheck(host);
+	check("the range is not reset as the player moves", pool.range_calls == ranges_before);
+	check("the sound is not dragged to the player", pool.position_calls == positions_before);
+	check("the listener follows the player", pool.rec_listener_x == 180 && pool.rec_listener_y == 420);
+	check("the range is still the rectangle's own", pool.last_left == 0 && pool.last_right == 100);
+
+	// walking in kills exactly once
+	host.px = 250;
+	host.py = 430;
+	hazardcheck(host);
+	check("walking in kills", host.kills == 1);
+	check("the hazard is marked spent", hazards[0].triggered);
+	hazardcheck(host);
+	check("standing in it does not kill again", host.kills == 1);
+	check("the hazard is still there", hazards.length() == 1);
+
+	// a hazard a host has switched off does not kill
+	spawn_hazard(host, 500, 560, 500, 560, "spikes");
+	hazards[1].armed = false;
+	host.px = 530;
+	host.py = 530;
+	hazardcheck(host);
+	check("a hazard that is switched off does not kill", host.kills == 1);
+	hazards[1].armed = true;
+	hazardcheck(host);
+	check("switching it back on lets it kill", host.kills == 2);
+
+	// moving a hazard moves its sound and resets the range
+	int range_calls_before = pool.range_calls;
+	move_hazard(host, hazards[1], 600, 700, 500, 520);
+	check("moving a hazard moves its sound", pool.position_calls > positions_before);
+	check("moving a hazard sets the sound position", pool.last_sound_x == 600 && pool.last_sound_y == 500);
+	check("moving a hazard resets the range to the new size", pool.range_calls == range_calls_before + 1 && pool.last_right == 100 && pool.last_forward == 20);
+
+	// destroying everything
+	check("both sounds are playing", pool.live.length() == 2);
+	destroy_all_hazards(host);
+	check("destroying clears the list", hazards.length() == 0);
+	check("destroying leaves no sound behind", pool.live.length() == 0);
+	check("destroying never destroys a sound that was never made", pool.destroys_of_nothing == 0);
+	check("hazard_at is false once they are gone", !hazard_at(250, 430));
+
+	// the default death sequence, in his order
+	recording_pool default_pool;
+	default_host slow(default_pool);
+	spawn_hazard(slow, 0, 10, 0, 10, "water");
+	slow.px = 5;
+	slow.py = 5;
+	hazardcheck(slow);
+	check("the default sequence plays the game over sound first", default_pool.sound_order.find("gameover.ogg|") == 0);
+	check("the default sequence plays a kill sound after it", default_pool.sound_order.find("kill") > 0);
+	check("the default sequence ends with the game's own death", slow.deaths == 1);
+	destroy_all_hazards(slow);
+
+	// a host with no pool
+	bare_host bare;
+	spawn_hazard(bare, 0, 20, 0, 20, "lava");
+	check("a host with no pool can spawn a hazard", hazards.length() == 1);
+	check("a host with no pool makes no sound", hazards[0].hazard_sound == -1);
+	bare.px = 10;
+	bare.py = 10;
+	hazardcheck(bare);
+	check("a host with no pool still kills", bare.kills == 1);
+	destroy_all_hazards(bare);
+	check("a host with no pool destroys nothing", hazards.length() == 0);
+
+	print(failures == 0 ? "ALL CHECKS PASSED" : (failures + " CHECK(S) FAILED"));
+	exit(failures);
+}

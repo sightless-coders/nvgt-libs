@@ -1,0 +1,180 @@
+/*
+hazard.nvgt
+
+Hazards: rectangles on a map that kill the player on entry. Each one keeps a looping sound
+fixed on the rectangle, so it can be heard from outside and avoided, and reports the kill to
+the game through a hazard_host.
+
+The library knows nothing about the game it is dropped into. The sound pool, the player's
+position, the block the hazard puts in the world and what happens on a kill all arrive through
+a hazard_host the caller subclasses against its own names.
+
+Requires the sound_pool.nvgt that ships with NVGT.
+*/
+#include "sound_pool.nvgt"
+
+// What the library asks the game for. Subclass it and override the parts you have.
+class hazard_host
+{
+// where the hazard sounds play
+sound_pool@ pool()
+{
+return null;
+}
+
+double player_x()
+{
+return 0;
+}
+
+double player_y()
+{
+return 0;
+}
+
+// put the hazard's own block into the world; the kind is "hazard"
+void spawn_platform(double minx, double maxx, double miny, double maxy, const string&in kind)
+{
+}
+
+// What happens when the player walks in. The default is the timing of the game this came
+// from: the game over sound, a pause, one of the kill sounds, another pause, then killed().
+// Override it for an instant death, a death screen, or anything else.
+void on_hazard(double minx, double maxx, double miny, double maxy, const string&in type)
+{
+sound_pool@ sp = pool();
+if (@sp != null)
+{
+sp.play_stationary("gameover.ogg", false);
+wait(600);
+sp.play_stationary("kill" + random(1, 4) + ".ogg", false);
+wait(500);
+}
+killed();
+}
+
+// the game's own death: health to zero, reset, back to the menu, whatever it does
+void killed()
+{
+}
+}
+
+hazard@[] hazards(0);
+
+class hazard
+{
+double hminx, hmax, hminy, hmaxy;
+int hazard_sound;
+string type;
+bool armed;      // a host can switch a hazard off without destroying it
+bool triggered;  // set the moment it kills, so it kills once
+hazard(double minx, double max, double miny, double maxy, string htype)
+{
+hminx=minx;
+hmax=max;
+hminy=miny;
+hmaxy=maxy;
+type=htype;
+hazard_sound=-1;
+armed=true;
+triggered=false;
+}
+
+bool contains(double x, double y)
+{
+return x>=hminx and x<=hmax and y>=hminy and y<=hmaxy;
+}
+}
+
+// Start the looping sound on a hazard. The listener is the player and the sound sits on the
+// rectangle, and the range is the rectangle's own size, so the warning stays where the danger
+// is instead of following the player around.
+void start_hazard_sound(hazard_host@ host, hazard@ h)
+{
+sound_pool@ sp = host.pool();
+if (@sp == null or h.type == "")
+return;
+h.hazard_sound = sp.play_2d("hazard" + h.type + ".ogg", float(host.player_x()), float(host.player_y()), float(h.hminx), float(h.hminy), true);
+if (h.hazard_sound < 0)
+return;
+sp.update_sound_range_2d(h.hazard_sound, 0, int(h.hmax - h.hminx), 0, int(h.hmaxy - h.hminy));
+}
+
+void spawn_hazard(hazard_host@ host, double minx, double maxx, double miny, double maxy, string type)
+{
+hazard h1(minx, maxx, miny, maxy, type);
+hazards.insert_last(h1);
+hazard@ h = hazards[hazards.length() - 1];
+host.spawn_platform(minx, maxx, miny, maxy, "hazard");
+start_hazard_sound(host, h);
+}
+
+// Move a hazard, and move its sound with it. The range is reset to the new size.
+void move_hazard(hazard_host@ host, hazard@ h, double minx, double maxx, double miny, double maxy)
+{
+h.hminx = minx;
+h.hmax = maxx;
+h.hminy = miny;
+h.hmaxy = maxy;
+sound_pool@ sp = host.pool();
+if (@sp == null or h.hazard_sound < 0)
+return;
+sp.update_sound_2d(h.hazard_sound, int(minx), int(miny));
+sp.update_sound_range_2d(h.hazard_sound, 0, int(maxx - minx), 0, int(maxy - miny));
+}
+
+void hazardcheck(hazard_host@ host)
+{
+sound_pool@ sp = host.pool();
+double px = host.player_x();
+double py = host.player_y();
+
+// The sounds stay on their rectangles. Only the listener moves, which is what makes the
+// warning louder as the player gets closer and quieter as they back away.
+if (@sp != null)
+sp.update_listener_2d(float(px), float(py));
+
+for (uint i = 0; i < hazards.length(); i++)
+{
+hazard@ h = hazards[i];
+if (@h == null)
+continue;
+if (!h.armed or h.triggered)
+continue;
+if (!h.contains(px, py))
+continue;
+h.triggered = true;
+host.on_hazard(h.hminx, h.hmax, h.hminy, h.hmaxy, h.type);
+return;
+}
+}
+
+void destroy_all_hazards(hazard_host@ host)
+{
+sound_pool@ sp = host.pool();
+for (uint i = 0; i < hazards.length(); i++)
+{
+hazard@ h = hazards[i];
+if (@h == null)
+continue;
+if (@sp != null and h.hazard_sound >= 0)
+{
+sp.destroy_sound(h.hazard_sound);
+h.hazard_sound = -1;
+}
+}
+hazards.resize(0);
+}
+
+bool hazard_at(double x, double y)
+{
+for (uint i = 0; i < hazards.length(); i++)
+{
+hazard@ h = hazards[i];
+if (@h == null)
+continue;
+if (h.contains(x, y))
+return true;
+}
+return false;
+}

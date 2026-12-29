@@ -34,7 +34,7 @@ LICENSE) with the credits above kept intact.
 ## What is in the box
 
 ```
-include/            one .nvgt per CAEpy .py module, plus cards.nvgt, collider.nvgt, dice.nvgt and door.nvgt
+include/            one .nvgt per CAEpy .py module, plus cards, collider, dice, door and hazard
 examples/sound_maze/ a small playable game built on the framework
 tests/              headless checks, one selftest per library
 ```
@@ -295,6 +295,83 @@ void main() {
 `tests/door_selftest.nvgt` checks an automatic point, a manual one, a locked one that refuses
 and speaks its text, `door_at`, the sound ids it makes and destroys, and a host with no pools
 at all, using pools that record instead of playing. It runs headless in CI with the others.
+
+## hazard
+
+Hazards: rectangles on a map that kill the player on entry, each with a looping sound fixed on
+the rectangle so the danger can be heard from outside and avoided.
+
+The library knows nothing about your game. Everything arrives through a `hazard_host` you
+subclass:
+
+- `pool()`: the `sound_pool` the hazard sounds play in. With a null pool the hazards are silent
+  and a kill skips the death sounds and its pauses.
+- `player_x()` and `player_y()`: where the player is, for the listener and for the entry test.
+- `spawn_platform(minx, maxx, miny, maxy, kind)`: put the hazard's block into the world. The kind
+  is the string "hazard", as in the game this came from.
+- `on_hazard(minx, maxx, miny, maxy, type)`: what happens when the player walks in. The default
+  keeps the original timing: the game over sound, 600 ms, one of the kill sounds, 500 ms, then
+  `killed()`. Override it for an instant death, a death screen, or a countdown.
+- `killed()`: the game's own death, such as health to zero, reset and back to the menu.
+
+What it gives you:
+
+- `spawn_hazard(host, minx, maxx, miny, maxy, type)`: make one. The type names the sound,
+  played as `hazard<type>.ogg`.
+- `hazardcheck(host)`: call it every frame. It moves the listener to the player and kills once
+  for a hazard the player has walked into.
+- `move_hazard(host, h, minx, maxx, miny, maxy)`: move a hazard, taking its sound and its range
+  with it.
+- `destroy_all_hazards(host)`: stop every hazard sound and forget the hazards.
+- `hazard_at(x, y)`: whether a hazard covers a tile.
+- `hazards`: the hazards themselves. `armed` is yours to switch one off; `triggered` is set the
+  moment one kills, so standing in a hazard cannot kill twice.
+
+Two things changed from the original, both bugs rather than taste:
+
+- **The warning stayed where the danger is.** The old check moved each sound's range with the
+  player's own offset from the rectangle, every frame, which dragged the warning around and
+  made it useless as a positional cue. The range is now the rectangle's own size, set once when
+  the hazard is made and again when it moves, and the only thing that moves each frame is the
+  listener. A hazard you walk towards gets louder; one you back away from gets quieter.
+- **The listener and the sound were the wrong way round.** The loop was played with the
+  rectangle as the listener and the player as the sound, which pans everything backwards. The
+  player is the listener and the rectangle is the sound now.
+
+```
+#include "collider.nvgt"
+#include "hazard.nvgt"
+
+class my_host : hazard_host {
+	sound_pool sounds;
+
+	sound_pool@ pool() { return sounds; }
+	double player_x() { return me.x; }
+	double player_y() { return me.y; }
+	void spawn_platform(double minx, double maxx, double miny, double maxy, const string&in kind) {
+		spawn_collider(int(minx), int(maxx), int(miny), int(maxy), kind);
+	}
+	void killed() {
+		health = 0;
+		reset();
+		mainmenu();
+	}
+}
+
+void main() {
+	my_host host;
+	spawn_hazard(host, 400, 460, 300, 340, "lava");
+	while (true) {
+		wait(16);
+		hazardcheck(host);
+	}
+}
+```
+
+`tests/hazard_selftest.nvgt` checks spawning, the sound's position and range, the range staying
+on the rectangle while the player moves, a kill happening exactly once, a switched-off hazard
+not killing, moving a hazard, the default death sequence in its original order, and destroying
+everything without leaving a sound behind. It runs headless in CI with the others.
 
 ## Building
 

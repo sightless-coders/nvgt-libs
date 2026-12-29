@@ -98,6 +98,14 @@ jobs:
           "$NVGT" -I include tests/door_selftest.nvgt 2>&1 | tee /tmp/door.log
           { echo '## Door selftest'; echo; echo '```'; tail -2 /tmp/door.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run the hazard selftest
+        env:
+          NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
+        run: |
+          set -o pipefail
+          "$NVGT" -I include tests/hazard_selftest.nvgt 2>&1 | tee /tmp/hazard.log
+          { echo '## Hazard selftest'; echo; echo '```'; tail -2 /tmp/hazard.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Build the example for Windows
         env:
           NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
