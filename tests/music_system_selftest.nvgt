@@ -91,6 +91,45 @@ void main() {
 	check("an urgency change with no track playing reports failure", !quiet.set_urgency(2));
 	quiet.close();
 
+	// the module's own clock
+	music_clock c;
+	c.manual = true;
+	c.start(0);
+	check("the clock starts where it is told", c.position() == 0);
+	c.advance(500);
+	check("the clock runs forward", c.position() == 500);
+	c.advance(250);
+	check("the clock keeps running forward", c.position() == 750);
+	c.pause();
+	c.advance(1000);
+	check("a paused clock does not move", c.position() == 750);
+	c.resume();
+	c.advance(100);
+	check("a resumed clock runs on from where it stopped", c.position() == 850);
+	c.note_engine(0);
+	check("a zero from the engine does not move the clock", c.position() == 850);
+	c.note_engine(100);
+	check("a backwards jump from the engine does not move the clock", c.position() == 850);
+	c.note_engine(5000);
+	check("a sane engine position pushes the clock forward", c.position() == 5000);
+	c.stop();
+	check("a stopped clock is at zero", c.position() == 0);
+
+	// the offset a key or urgency change aims at comes from that clock
+	music_system timed;
+	timed.setup();
+	timed.request_change(1);          // sets the track even though the fixture will not load
+	timed.clock.manual = true;
+	timed.clock.start(0);
+	timed.clock.advance(900);
+	timed.set_urgency(2);
+	check("a change aims at the clock's position", timed.last_seek == 900);
+	timed.clock.advance(600);
+	timed.set_key(MUSIC_KEY_NIGHT);
+	check("the next change aims further on", timed.last_seek == 1500);
+	timed.close();
+	check("closing resets the clock", timed.cursor() == 0);
+
 	// the index is rebuilt on demand, and a second scan agrees with the first
 	index.scan();
 	check("a second scan finds the same tracks", index.tracks.length() == 3 and index.max_level(5, MUSIC_KEY_DAY) == 3);

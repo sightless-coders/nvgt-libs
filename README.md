@@ -530,16 +530,23 @@ void main() {
 
 **Two things about this NVGT build.** The module is called music_system.nvgt rather than
 music.nvgt because NVGT ships a music_manager include; including both in one script compiles with
-no clash, and this build's music.nvgt declares no global called `music`. And seeking: this build
-has `sound.seek(milliseconds)` and `sound.position` in milliseconds, with no
-`seek_in_milliseconds` or `cursor_milliseconds`, so the crossfade uses those. Seeking works, which
-is the whole trick: a seek to 1500 reads back 1500. What could not be confirmed here is the live
-cursor, because the only audio device in this container is a PulseAudio null sink and with it
-`sound.position` stayed at 0 while the sound reported playing, for a wav and an ogg alike. If that
-is the engine rather than the null sink, a key or urgency change would restart the stem from the
-top instead of continuing where it was, and the fix would be to keep the module's own clock: note
-the tick when a stem starts and use that instead of the engine cursor. It needs a listen on a real
-device to say which it is.
+no clash, and this build's music.nvgt declares no global called `music`.
+
+And seeking, which is the whole trick: this build has `sound.seek(...)` and `sound.position`, both
+in milliseconds, with no `seek_in_milliseconds` or `cursor_milliseconds`, so the crossfade uses
+those. Seeking works: a seek to 1500 reads back 1500.
+
+**The crossfade offset comes from the module's own clock, not from the engine.** The engine cursor
+cannot be relied on here: with the container's PulseAudio null sink, `sound.position` stayed at 0
+for a whole second of playback while the sound reported playing, for a wav and an ogg alike. If
+that is the engine rather than the device, then a key or urgency change reading the cursor would
+seek to zero and restart the stem at the top every time, which is the one thing this module exists
+to avoid. So `music_clock` counts for itself: it starts when a stem starts, freezes while paused,
+runs on from where it stopped when resumed, and wraps round the stem's length so a long session
+still lands in the right place. The engine is only ever allowed to push it forward, so a zero or a
+backwards jump cannot drag it back. That makes the behaviour deterministic and testable without a
+device, which is what the selftest does: it runs the clock forward and checks the offset a change
+aims at.
 
 `tests/music_system_selftest.nvgt` checks the stem index against a fixture folder, the tracks it
 finds and their order, the levels each track and key has, the fallbacks and clamps in `resolve`,

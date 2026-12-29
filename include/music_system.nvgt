@@ -101,8 +101,76 @@ class music_stem_index {
 	}
 }
 
+/* The module's own playback clock, in milliseconds.
+ *
+ * The crossfade only works if the second stem starts where the first one was, and the engine's own
+ * cursor cannot be relied on for that: in this build sound.position read zero for a whole second
+ * of playback on a null sink while the sound reported playing, which would send every crossfade
+ * back to the top of the stem and take the effect with it. So the module counts for itself. The
+ * clock starts when a stem starts, freezes while paused, and the engine is only ever allowed to
+ * push it forward - a zero or a backwards jump cannot drag it back. `manual` is for the tests,
+ * which move it with advance() so nothing depends on the wall clock.
+ */
+class music_clock {
+	uint64 base = 0;      // the position the stem started at
+	uint64 started = 0;   // the tick it started at
+	uint64 extra = 0;     // what advance() has added
+	bool running = false;
+	bool manual = false;
+
+	void start(uint64 offset) {
+		base = offset;
+		extra = 0;
+		started = ticks();
+		running = true;
+	}
+
+	void stop() {
+		base = 0;
+		extra = 0;
+		started = 0;
+		running = false;
+	}
+
+	void pause() {
+		base = position();
+		extra = 0;
+		started = 0;
+		running = false;
+	}
+
+	void resume() {
+		started = ticks();
+		extra = 0;
+		running = true;
+	}
+
+	// the tests call this to pretend time has passed
+	void advance(uint64 ms) { extra += ms; }
+
+	uint64 position() {
+		uint64 p = base;
+		if (running) {
+			p += extra;
+			if (!manual) p += ticks() - started;
+		}
+		return p;
+	}
+
+	// the engine may correct the clock forward, never back, and never to zero
+	void note_engine(uint64 engine) {
+		if (engine > position()) {
+			base = engine;
+			extra = 0;
+			started = ticks();
+		}
+	}
+}
+
 class music_system {
 	music_stem_index index;
+	music_clock clock;       // where in the stem we are, counted rather than asked for
+	uint64 last_seek = 0;    // the position the last swap aimed at, for tests and for debugging
 	sound@ current = null;   // the stem that is playing
 	sound@ outgoing = null;  // the previous stem, fading out
 	sound@ stinger = null;
@@ -170,12 +238,14 @@ class music_system {
 	}
 
 	uint64 cursor() {
-		return @current == null ? 0 : uint64(current.position);
+		if (@current != null) clock.note_engine(uint64(current.position));
+		return clock.position();
 	}
 
 	bool pause(uint64 fade_ms = MUSIC_FADE_MS) {
 		if (@current == null or paused) return false;
 		paused = true;
+		clock.pause();
 		current.set_fade(volume, MUSIC_SILENT, fade_ms);
 		return true;
 	}
@@ -183,6 +253,7 @@ class music_system {
 	bool resume(uint64 fade_ms = MUSIC_FADE_MS) {
 		if (@current == null or !paused) return false;
 		paused = false;
+		clock.resume();
 		if (!current.playing) current.play_looped();
 		current.set_fade(MUSIC_SILENT, volume, fade_ms);
 		return true;
@@ -196,6 +267,7 @@ class music_system {
 		@current = null;
 		track = 0;
 		paused = false;
+		clock.stop();
 		return true;
 	}
 
@@ -206,6 +278,7 @@ class music_system {
 		@current = null; @outgoing = null; @stinger = null;
 		track = 0;
 		paused = false;
+		clock.stop();
 	}
 
 	/* Call once per frame. Retires the outgoing stem once its fade has finished -
@@ -226,6 +299,7 @@ class music_system {
 	// Crossfade to `path`, entering at `offset` ms.
 	bool swap(const string&in path, uint64 offset, uint64 fade_ms) {
 		if (!file_exists(path)) return false;
+		last_seek = offset;          // what this crossfade is aiming at
 		retire();
 		if (@current != null) {
 			@outgoing = @current;    // hold it open while it fades out
@@ -233,11 +307,16 @@ class music_system {
 		}
 		sound@ fresh = sound();
 		if (!fresh.load(path)) return false;
+		// a looping stem is shorter than a long session, so the position wraps round it
+		if (fresh.length > 0 and offset >= uint64(fresh.length))
+			offset = offset % uint64(fresh.length);
+		last_seek = offset;
 		@current = @fresh;
 		current.volume = volume;
 		if (!current.play_looped()) return false;
 		if (offset > 0) current.seek(double(offset));
 		current.set_fade(MUSIC_SILENT, volume, fade_ms);
+		clock.start(offset);
 		paused = false;
 		return true;
 	}
