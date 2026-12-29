@@ -34,7 +34,8 @@ LICENSE) with the credits above kept intact.
 ## What is in the box
 
 ```
-include/            one .nvgt per CAEpy .py module, plus cards, collider, dice, door,
+include/            one .nvgt per CAEpy .py module, plus achievement, cards, collider,
+                    dice, door,
                     game_object, hazard, map, music_system, scoreboard, wall_tones,
                     weapons, weapons_simple and game_skeleton
 examples/sound_maze/ a small playable game built on the framework
@@ -858,6 +859,57 @@ get_ and set_ methods.
 fills the space, the full weapon, the wrong type, zero and negative amounts, melee), jamming at
 0, 50 and 100 percent, a jam blocking a shot and clearing restoring it, the shot delay, both
 status strings exactly, and the manager adding, selecting, shooting, reloading and reporting.
+
+## achievement
+
+Achievements: a name and a description each, a global list of them, a query for whether one has
+been given, and a file that keeps them between runs.
+
+```
+#include "achievement.nvgt"
+
+void main() {
+	give_ach("First Steps", "You left the house.");
+	if (has_ach("First Steps"))
+		print("already earned");
+}
+```
+
+- `achievement(name, description)`: the record, with `achname` and `achdis`.
+- `achievements`: the global list, as it was in the original.
+- `give_ach(name, description)`: announces the achievement, adds it and saves. It refuses a name
+  that has already been given, so nothing can appear twice, and returns false when it refuses.
+- `has_ach(name)`: whether it has been given. `ach_count()` and `get_ach(index)` read the list.
+- `load_achievements()` and `save_achievements()`, plus `clear_achievements()` to empty the list
+  in memory without touching the file. `achievement_file` is the file name, `achs.txt` by
+  default.
+- `achievement_speech`: set it to false for a silent game.
+
+**Announcing.** The name is spoken first and the description follows it, through NVGT's own
+`speech.nvgt`: `speak(name, true)` then `speak(description, false)`, so the description queues
+behind the name instead of cutting it off. Speech is not a dialog, so the game does not stop
+while it plays. The original showed a dialog with the description only, so the name was never
+heard and a modal window stopped the game; both of those are gone.
+
+**The file.** One achievement per line, the name and the description separated by a tab. A tab,
+a line break or a backslash inside either one is escaped on the way out and put back on the way
+in, so a description with a line break in it survives a round trip, and so does a name with a
+tab in it. A missing file leaves the list as it is; a line that makes no sense is skipped rather
+than guessed at.
+
+Two things about this build worth knowing, both found while porting it. There is no `savedata`
+class here, so this is plain file reading and writing. And reading opens with `"rb"`, not the
+original's `"rw"`: this build accepts `"rw"`, but it creates the file when it is missing, which
+a load should never do.
+
+The original's `save_to_file` wrote the three letters "ach" and its `load_from_file` read the
+file and threw the result away, so nothing was ever kept. Both work now, and the selftest proves
+the round trip.
+
+`tests/achievement_selftest.nvgt` checks giving one, refusing a repeat, the query, a save and
+reload restoring both fields, a name with a tab in it, a description with a line break in it, a
+backslash and a literal escape sequence, a missing file, a file with junk lines, the escape
+functions on their own, and speech being allowed without blocking.
 
 ## Building
 

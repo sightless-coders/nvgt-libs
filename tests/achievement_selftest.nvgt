@@ -1,0 +1,139 @@
+// achievement_selftest.nvgt - headless checks for the achievements module.
+// Run with: nvgt -I include tests/achievement_selftest.nvgt
+// It writes a real file in this directory, so the saving and loading are proved too.
+#include "../include/achievement.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok)
+{
+	if (ok)
+		print("PASS " + name);
+	else
+	{
+		print("FAIL " + name);
+		failures++;
+	}
+}
+
+void wipe()
+{
+	clear_achievements();
+	if (file_exists(achievement_file))
+		file_delete(achievement_file);
+}
+
+void main()
+{
+	achievement_file = "ach_test.txt";
+	achievement_speech = false;
+	wipe();
+
+	// nothing yet
+	check("a new list has no achievements", ach_count() == 0);
+	check("nothing has been given", !has_ach("First Steps"));
+	check("there is nothing to read", @get_ach(0) == null);
+
+	// giving one
+	check("giving an achievement reports success", give_ach("First Steps", "You left the house."));
+	check("it is in the list", ach_count() == 1);
+	check("its name is kept", get_ach(0).achname == "First Steps");
+	check("its description is kept", get_ach(0).achdis == "You left the house.");
+	check("the query finds it", has_ach("First Steps"));
+	check("the query misses another name", !has_ach("Second Steps"));
+
+	// giving it again
+	check("giving the same achievement again is refused", !give_ach("First Steps", "Something else."));
+	check("it is still one achievement", ach_count() == 1);
+	check("the first description was not replaced", get_ach(0).achdis == "You left the house.");
+
+	// the file it wrote
+	check("the file exists", file_exists(achievement_file));
+	check("an index past the end is null", @get_ach(5) == null);
+	check("a negative index is null", @get_ach(-1) == null);
+
+	// loading it back
+	clear_achievements();
+	check("the list is empty before loading", ach_count() == 0);
+	load_achievements();
+	check("loading restores the achievement", ach_count() == 1);
+	check("the name came back", get_ach(0).achname == "First Steps");
+	check("the description came back", get_ach(0).achdis == "You left the house.");
+
+	// loading twice does not duplicate
+	load_achievements();
+	check("loading the same file again does not duplicate", ach_count() == 1);
+
+	// the awkward characters
+	wipe();
+	string tabby = "Tab\there";
+	string multiline = "First line\nsecond line";
+	string slashy = "back\\slash and a literal \\n in the text";
+	string trailing = "ends with a backslash\\";
+	give_ach(tabby, multiline);
+	give_ach(slashy, trailing);
+	check("two awkward achievements were given", ach_count() == 2);
+	clear_achievements();
+	load_achievements();
+	check("both came back", ach_count() == 2);
+	check("a name with a tab in it survives", get_ach(0).achname == tabby);
+	check("a description with a line break in it survives", get_ach(0).achdis == multiline);
+	check("a name with a backslash and a literal escape in it survives", get_ach(1).achname == slashy);
+	check("a description ending in a backslash survives", get_ach(1).achdis == trailing);
+
+	// the escaping on its own
+	check("escape and unescape put a tab back", unescape_field(escape_field("a\tb")) == "a\tb");
+	check("escape and unescape put a line break back", unescape_field(escape_field("a\nb")) == "a\nb");
+	check("escape and unescape put a backslash back", unescape_field(escape_field("a\\b")) == "a\\b");
+	check("an escaped field has no raw tab in it", escape_field("a\tb").find("\t") < 0);
+	check("an escaped field has no raw line break in it", escape_field("a\nb").find("\n") < 0);
+
+	// a missing file leaves the list alone
+	wipe();
+	give_ach("Still Here", "Kept in memory.");
+	file_delete(achievement_file);
+	load_achievements();
+	check("a missing file leaves the list as it was", ach_count() == 1 and get_ach(0).achname == "Still Here");
+
+	// a file with lines that make no sense
+	file junk;
+	junk.open(achievement_file, "wb");
+	junk.write("Good\tOne\n\nno tab on this line\n\nAnother\tGood one\n");
+	junk.close();
+	clear_achievements();
+	load_achievements();
+	check("good lines load", ach_count() == 2);
+	check("the first good line is right", get_ach(0).achname == "Good" and get_ach(0).achdis == "One");
+	check("the second good line is right", get_ach(1).achname == "Another" and get_ach(1).achdis == "Good one");
+
+	// a file with a line break inside a description, written the way the module writes it
+	file escaped;
+	escaped.open(achievement_file, "wb");
+	escaped.write("One\\ttab\tdescription with a \\n break\n");
+	escaped.close();
+	clear_achievements();
+	load_achievements();
+	check("an escaped name loads", ach_count() == 1 and get_ach(0).achname == "One\ttab");
+	check("an escaped description loads", get_ach(0).achdis == "description with a \n break");
+
+	// speaking is allowed and does not block or throw
+	wipe();
+	achievement_speech = true;
+	check("giving an achievement with speech on works", give_ach("Spoken", "This one is announced."));
+	check("it is in the list", ach_count() == 1);
+	achievement_speech = false;
+
+	// clearing
+	clear_achievements();
+	check("clearing empties the list", ach_count() == 0);
+	load_achievements();
+	check("the file still has the spoken one", ach_count() == 1);
+
+	wipe();
+	print("---");
+	if (failures == 0)
+		print("all checks passed");
+	else
+		print(failures + " check(s) failed");
+	exit();
+}

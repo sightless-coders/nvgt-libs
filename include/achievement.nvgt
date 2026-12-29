@@ -1,0 +1,193 @@
+/*
+achievement.nvgt
+
+Achievements: a name and a description each, a global list of them, a query for whether one has
+been given, and a file that keeps them between runs.
+
+    give_ach("First Steps", "You left the house.");
+    if (has_ach("First Steps")) ...
+
+`give_ach(name, description)` announces the name and then the description, adds it to the list
+and saves. It refuses a name that has already been given, so the same achievement cannot appear
+twice, and returns false in that case.
+
+**Announcing.** The name is spoken first and the description follows it, through NVGT's own
+`speech.nvgt`: `speak(name, true)` then `speak(description, false)`, so the second waits behind
+the first instead of cutting it off. Speech is not a dialog, so the game does not stop while it
+is spoken. Set `achievement_speech = false` for silence.
+
+**The file.** One achievement per line: the name and the description, separated by a tab. A tab,
+a line break or a backslash inside either one is escaped on the way out and put back on the way
+in, so a description with a line break in it survives, and so does a name with a tab in it.
+`load_achievements()` reads the file; a file that is not there leaves the list as it is, and a
+line that makes no sense is skipped rather than crashing.
+
+There is no `savedata` class in this NVGT build, so this is plain file reading and writing, and
+reading opens with "rb", not "rw": "rw" is accepted by this build but creates the file if it is
+missing, which a load should not do.
+*/
+#include "speech.nvgt"
+
+// The file the achievements are kept in.
+string achievement_file = "achs.txt";
+
+// Whether giving an achievement speaks it.
+bool achievement_speech = true;
+
+achievement@[] achievements(0);
+
+class achievement
+{
+	string achname; // the title of the achievement
+	string achdis;  // the description of the achievement
+
+	achievement(string n, string d)
+	{
+		achname = n;
+		achdis = d;
+	}
+
+	// The list is global, so these save and load all of it, as the original's names suggest.
+	void save_to_file()
+	{
+		save_achievements();
+	}
+
+	void load_from_file()
+	{
+		load_achievements();
+	}
+}
+
+bool has_ach(const string&in name)
+{
+	for (uint i = 0; i < achievements.length(); i++)
+	{
+		achievement@ a = achievements[i];
+		if (@a != null and a.achname == name)
+			return true;
+	}
+	return false;
+}
+
+int ach_count()
+{
+	return int(achievements.length());
+}
+
+achievement@ get_ach(int index)
+{
+	if (index < 0 or index >= int(achievements.length()))
+		return null;
+	return @achievements[index];
+}
+
+/* Give an achievement: announce it, add it, save. False when it has already been given, which
+ * is the one case that changes nothing. */
+bool give_ach(string n, string d)
+{
+	if (has_ach(n))
+		return false;
+	achievement@ a = achievement(n, d);
+	achievements.insert_last(a);
+	announce_ach(n, d);
+	save_achievements();
+	return true;
+}
+
+// The name first, then the description behind it rather than on top of it.
+void announce_ach(const string&in name, const string&in description)
+{
+	if (!achievement_speech)
+		return;
+	speak(name, true);
+	if (description != "")
+		speak(description, false);
+}
+
+void save_achievements()
+{
+	file f;
+	if (!f.open(achievement_file, "wb"))
+		return;
+	for (uint i = 0; i < achievements.length(); i++)
+	{
+		achievement@ a = achievements[i];
+		if (@a == null)
+			continue;
+		f.write(escape_field(a.achname) + "\t" + escape_field(a.achdis) + "\n");
+	}
+	f.close();
+}
+
+void load_achievements()
+{
+	file f;
+	if (!f.open(achievement_file, "rb"))
+		return; // no file yet: nothing to load
+	string contents = f.read();
+	f.close();
+	string[] lines = contents.split("\n");
+	for (uint i = 0; i < lines.length(); i++)
+	{
+		string line = lines[i];
+		if (line.ends_with("\r"))
+			line = line.substr(0, line.length() - 1);
+		if (line == "")
+			continue;
+		int tab = line.find("\t");
+		if (tab < 0)
+			continue; // not an achievement line: skip it rather than guess
+		string name = unescape_field(line.substr(0, tab));
+		string description = unescape_field(line.substr(tab + 1));
+		if (name == "" or has_ach(name))
+			continue;
+		achievement@ a = achievement(name, description);
+		achievements.insert_last(a);
+	}
+}
+
+// Empty the list. The file is left alone until the next save.
+void clear_achievements()
+{
+	achievements.resize(0);
+}
+
+/* A tab separates the two fields and a line break ends the record, so both of those, and the
+ * backslash used to escape them, are written as backslash escapes. */
+string escape_field(const string&in text)
+{
+	string escaped = text;
+	escaped = escaped.replace("\\", "\\\\");
+	escaped = escaped.replace("\t", "\\t");
+	escaped = escaped.replace("\r", "\\r");
+	escaped = escaped.replace("\n", "\\n");
+	return escaped;
+}
+
+string unescape_field(const string&in text)
+{
+	string plain;
+	for (uint i = 0; i < text.length(); i++)
+	{
+		string c = text.substr(i, 1);
+		if (c != "\\" or i + 1 >= text.length())
+		{
+			plain += c;
+			continue;
+		}
+		i++;
+		string next = text.substr(i, 1);
+		if (next == "t")
+			plain += "\t";
+		else if (next == "n")
+			plain += "\n";
+		else if (next == "r")
+			plain += "\r";
+		else if (next == "\\")
+			plain += "\\";
+		else
+			plain += next;
+	}
+	return plain;
+}
