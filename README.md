@@ -931,7 +931,9 @@ void main() {
 - `pack_audio(data)` and `unpack_audio(bytes)`: a float array to bytes and back.
 - `sinewave`, `saw_wave`, `pulse_wave`, `triangle_wave`: `(freq, dur_in_ms, amp, sr)`. `silence`,
   `dc_offset`, `white_noise`.
-- `amplitude`, `flip_polarity`, `ringmod` with `pad_shortest`, `adsr_envelope`.
+- `amplitude`, `flip_polarity`, `ringmod` with `pad_shortest`, `apply_curve`, `adsr_envelope`.
+- `downsample(data, factor)`: every `factor`-th sample, into a shorter array. `downsample_zeros`
+  keeps the length and zeroes the samples in between.
 - `wav_bytes(data, sr, channels)`: a WAV file in memory, 16 bit, from floats. Added because
   `push_audio` needs it in this build; it is useful on its own.
 - `push_audio(data_or_bytes)` and `push_audio(sound, data_or_bytes)`: a sound object with the
@@ -943,6 +945,28 @@ represented, so the frequency is clamped to Nyquist: asking for 30 kHz at 44.1 k
 or above the sample rate (its period went to zero and it took a remainder against it). A
 frequency of zero has no wave to draw and gives silence. A triangle at exactly the sample rate
 used to come out as a constant; it is now the Nyquist wave, which alternates.
+
+**Curves.** `apply_curve(value, curve)` shapes a value from 0 to 1 by `pow(value, 1 / curve)`:
+curve 1 is a straight line, 2 starts fast and finishes slow, and a curve between 0 and 1 bends the
+other way. Zero and negative curves have no shape to give and are a straight line rather than a
+divide by zero, and the value is held between 0 and 1 so a curve is never asked for the root of a
+negative number. `adsr_envelope` takes a curve, and shapes the attack, the decay and the release
+with it. The decay applies it to where in the phase it is, not to how far the amplitude has
+fallen: shaping the drop itself ends the decay short of the sustain level, and the next phase
+then steps up to it, which clicks. The selftest checks that the envelope does not step at any of
+the phase joins, for curve 1, 2 and 0.5.
+
+`adsr_envelope` defaults to no attack, decay or release, a sustain of 1 and a curve of 2, so
+called with only a buffer it gives the buffer back unchanged.
+
+**Downsampling.** `downsample(data, factor)` gives a shorter array: every `factor`-th sample and
+nothing else, so the sample rate is `factor` times lower. To keep the pitch when you play it,
+play it at the old rate divided by the factor, because `push_audio` takes the sample rate as an
+argument. A factor of one gives a copy rather than the caller's own array, so editing the result
+cannot edit the input, and a factor of zero gives a copy too instead of dividing by zero. The
+original kept the array the same length and zeroed every sample that was not a multiple of the
+factor, which is a gating effect and not a lower sample rate; that is kept, unchanged, as
+`downsample_zeros`.
 
 **Envelopes longer than the buffer.** If attack, decay and release together are longer than the
 buffer, all three are scaled down together so they fit, and the sustain part takes what is left.
@@ -981,8 +1005,9 @@ wave at a frequency either.
 that is not a whole float, every waveform's length and shape, a frequency above the sample rate,
 a triangle at exactly the sample rate, zero hertz, silence and dc, amplitude and polarity, ring
 modulation of two different lengths, white noise at both densities, an envelope on a buffer far
-too short for it, an envelope with no phases at all, and the WAV header and sample conversion
-down to the bytes.
+too short for it, an envelope with no phases at all, the curve at 1, 2, a half and zero, the envelope being
+continuous at all three phase joins, downsampling at 1, 2, 3 and 0 and that it copies rather than
+shares, the gating variant, and the WAV header and sample conversion down to the bytes.
 
 ## Building
 

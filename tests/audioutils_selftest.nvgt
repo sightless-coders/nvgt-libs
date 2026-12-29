@@ -164,11 +164,13 @@ void main()
 
 	// the envelope on a buffer it fits
 	float[]@ long_tone = tone(4410, 1.0);
-	float[]@ shaped = adsr_envelope(long_tone, 10, 10, 0.5, 10);
+	float[]@ shaped = adsr_envelope(long_tone, 10, 10, 0.5, 10, 1.0);
 	check("the envelope keeps the length", shaped.length() == 4410);
 	check("the attack starts near zero", shaped[0] < 0.01);
 	check("the middle sits at the sustain level", near(shaped[2205], 0.5, 0.001));
-	check("the release ends near zero", shaped[4409] < 0.01);
+	check("the release ends near zero on a straight curve", shaped[4409] < 0.01);
+	float[]@ curved = adsr_envelope(long_tone, 10, 10, 0.5, 10, 2.0);
+	check("a curved release still heads for zero", curved[4409] < 0.05 and curved[4409] < curved[4410 - 400]);
 	check("the attack rises", shaped[10] < shaped[200]);
 
 	// envelopes with a phase of no samples at all
@@ -195,6 +197,69 @@ void main()
 	float[]@ under = tone(1, -2.0);
 	check("a sample under minus one is clipped", wav_bytes(under, 44100, 1).substr(44, 2) == le16(-32767));
 	check("a stereo wav doubles the sample bytes", wav_bytes(tone(2, 0.0), 44100, 2).length() == 48);
+
+
+	// curves
+	check("a curve of one is a straight line", near(apply_curve(0.25, 1.0), 0.25));
+	check("a curve of two bends the start up", near(apply_curve(0.25, 2.0), 0.5));
+	check("a fractional curve bends the other way", near(apply_curve(0.25, 0.5), 0.0625));
+	check("a curve of zero is a straight line, not a divide by zero", near(apply_curve(0.5, 0.0), 0.5));
+	check("a negative curve is a straight line too", near(apply_curve(0.5, -2.0), 0.5));
+	check("the ends stay at the ends", near(apply_curve(0.0, 2.0), 0.0) and near(apply_curve(1.0, 2.0), 1.0));
+	check("a value over one is held at one", near(apply_curve(2.0, 2.0), 1.0));
+	check("a value under zero is held at zero", near(apply_curve(-1.0, 2.0), 0.0));
+
+	// the envelope is continuous where the phases join, for a few curves
+	for (int c = 0; c < 3; c++)
+	{
+		float curve = 1.0;
+		if (c == 1)
+			curve = 2.0;
+		if (c == 2)
+			curve = 0.5;
+		float[]@ body = tone(4410, 1.0);
+		float[]@ shape = adsr_envelope(body, 10, 10, 0.5, 10, curve);
+		int attack_end = 441;
+		int decay_end = 882;
+		int release_start = 4410 - 441;
+		float at_attack = shape[attack_end - 1] - shape[attack_end];
+		float at_decay = shape[decay_end - 1] - shape[decay_end];
+		float at_release = shape[release_start - 1] - shape[release_start];
+		check("the envelope does not step at the attack join, curve " + curve, near(at_attack, 0.0, 0.01));
+		check("the envelope does not step at the decay join, curve " + curve, near(at_decay, 0.0, 0.01));
+		check("the envelope does not step at the release join, curve " + curve, near(at_release, 0.0, 0.01));
+	}
+
+	// the defaults: no phases and a sustain of one leaves the audio alone
+	float[]@ untouched = adsr_envelope(long_tone);
+	check("an envelope with no times set changes nothing", untouched.length() == 4410 and near(untouched[0], 1.0) and near(untouched[2205], 1.0));
+
+	// downsampling
+	float[]@ source = tone(10, 1.0);
+	for (uint i = 0; i < source.length(); i++)
+		source[i] = float(i);
+	float[]@ factor_two = downsample(source, 2);
+	check("downsampling by two halves the array", factor_two.length() == 5);
+	check("downsampling by two keeps every other sample", factor_two[0] == 0.0 and factor_two[1] == 2.0 and factor_two[4] == 8.0);
+	float[]@ factor_three = downsample(source, 3);
+	check("downsampling by three on ten samples gives four", factor_three.length() == 4);
+	check("downsampling by three takes every third", factor_three[0] == 0.0 and factor_three[1] == 3.0);
+	float[]@ factor_one = downsample(source, 1);
+	check("downsampling by one keeps the length", factor_one.length() == source.length());
+	factor_one[0] = 99.0;
+	check("downsampling by one gives a copy, not the caller's array", source[0] == 0.0);
+	float[]@ factor_zero = downsample(source, 0);
+	check("a factor of zero does not divide by zero", factor_zero.length() == source.length());
+	factor_zero[0] = 77.0;
+	check("a factor of zero also gives a copy", source[0] == 0.0);
+
+	// his zeroing behaviour, kept under its own name
+	float[]@ gated = downsample_zeros(source, 2);
+	check("the gating keeps the length", gated.length() == source.length());
+	check("the gating keeps every other sample", gated[0] == 0.0 and gated[2] == 2.0);
+	check("the gating zeroes the ones between", gated[1] == 0.0 and gated[3] == 0.0);
+	float[]@ gated_zero = downsample_zeros(source, 0);
+	check("the gating with a factor of zero keeps everything", gated_zero.length() == source.length() and gated_zero[1] == 1.0);
 
 	print("---");
 	if (failures == 0)

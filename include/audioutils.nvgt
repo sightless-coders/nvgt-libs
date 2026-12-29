@@ -11,8 +11,14 @@ it to a sound object without a file on disk.
 
 What is here: `clamp`, `pack_audio` and `unpack_audio` for turning a float array into bytes and
 back, the four waveforms `sinewave`, `saw_wave`, `pulse_wave` and `triangle_wave`, `white_noise`,
-`silence`, `dc_offset`, `amplitude`, `flip_polarity`, `ringmod` with `pad_shortest`, and
-`adsr_envelope`.
+`silence`, `dc_offset`, `amplitude`, `flip_polarity`, `ringmod` with `pad_shortest`,
+`apply_curve`, `adsr_envelope`, and `downsample`.
+
+**Curves.** `apply_curve(value, curve)` shapes a value from 0 to 1 by `pow(value, 1 / curve)`:
+curve 1 is a straight line, curve 2 bends it the other way (a fast start and a slow finish), and a
+curve between 0 and 1 bends it the first way. A curve of zero or less has no shape to give and is
+treated as 1, a straight line, rather than dividing by zero; the value is held between 0 and 1 so
+a curve can never be asked for the root of a negative number.
 
 **Sampling rates and frequencies above Nyquist.** The waveforms clamp their frequency to the
 Nyquist limit, half the sample rate, because a wave above it cannot be represented: asking for
@@ -269,9 +275,19 @@ float[]@ triangle_wave(uint freq, float dur, float amp = 1.0, uint sr = 44100)
 	return @samples;
 }
 
+/* A value from 0 to 1 bent by a curve: 1 is a straight line, above 1 starts fast and finishes
+ * slow, below 1 the other way. Zero and negative curves are a straight line. */
+float apply_curve(float value, float curve)
+{
+	float held = float(clamp(value, 0.0, 1.0));
+	if (curve <= 0.0 or curve == 1.0)
+		return held;
+	return float(pow(held, 1.0 / curve));
+}
+
 /* The four phases, squeezed into the buffer when they do not fit, and each one skipped when it
  * works out to no samples at all. */
-float[]@ adsr_envelope(float[]@ data, float attack, float decay, float sustain, float release, float sr = 44100)
+float[]@ adsr_envelope(float[]@ data, float attack = 0.0, float decay = 0.0, float sustain = 1.0, float release = 0.0, float curve = 2.0, uint sr = 44100)
 {
 	uint total_samples = data.length();
 	uint attack_samples = uint((attack / 1000.0) * sr);
@@ -301,22 +317,65 @@ float[]@ adsr_envelope(float[]@ data, float attack, float decay, float sustain, 
 	if (attack_samples > 0)
 	{
 		for (uint i = 0; i < attack_samples; i++, t++)
-			envelope[t] = i / float(attack_samples);
+			envelope[t] = apply_curve(i / float(attack_samples), curve);
 	}
 	if (decay_samples > 0)
 	{
+		// the curve shapes where in the decay we are, not how far down it has gone: shaping the
+		// drop itself ends the phase short of the sustain level and the next phase steps up to it
 		for (uint i = 0; i < decay_samples; i++, t++)
-			envelope[t] = 1.0 - (1.0 - sustain) * (i / float(decay_samples));
+			envelope[t] = 1.0 - (1.0 - sustain) * apply_curve(i / float(decay_samples), curve);
 	}
 	for (uint i = 0; i < sustain_samples; i++, t++)
 		envelope[t] = sustain;
 	if (release_samples > 0)
 	{
 		for (uint i = 0; i < release_samples; i++, t++)
-			envelope[t] = sustain * (1.0 - (i / float(release_samples)));
+			envelope[t] = sustain * apply_curve(1.0 - (i / float(release_samples)), curve);
 	}
 	float[] result(total_samples);
 	for (t = 0; t < total_samples; t++)
 		result[t] = data[t] * envelope[t];
+	return @result;
+}
+
+/* Every `factor`-th sample, into a shorter array: a real drop in sample rate, `factor` times
+ * lower. To keep the pitch when you play it back, play it at the old rate divided by the factor,
+ * because push_audio takes the sample rate as an argument. A factor of one gives a copy, not the
+ * caller's own array, so editing the result cannot edit the input; a factor of zero does not
+ * divide anything, it gives a copy too. */
+float[]@ downsample(float[]@ data, uint factor)
+{
+	float[] result;
+	if (factor <= 1)
+	{
+		result.resize(data.length());
+		for (uint i = 0; i < data.length(); i++)
+			result[i] = data[i];
+		return @result;
+	}
+	uint count = (data.length() + factor - 1) / factor;
+	result.resize(count);
+	for (uint i = 0; i < count; i++)
+		result[i] = data[i * factor];
+	return @result;
+}
+
+/* His downsample, kept because it is a different effect worth having: the array keeps its length
+ * and its sample rate, and every sample that is not a multiple of the factor is zeroed. That is
+ * not a lower sample rate, it is a gating effect that thins the sound out. */
+float[]@ downsample_zeros(float[]@ data, uint factor)
+{
+	float[] result;
+	if (factor == 0)
+	{
+		result.resize(data.length());
+		for (uint i = 0; i < data.length(); i++)
+			result[i] = data[i];
+		return @result;
+	}
+	result.resize(data.length());
+	for (uint i = 0; i < data.length(); i++)
+		result[i] = i % factor == 0 ? data[i] : 0.0;
 	return @result;
 }
