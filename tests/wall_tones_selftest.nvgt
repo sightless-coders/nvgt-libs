@@ -1,0 +1,173 @@
+// wall_tones_selftest.nvgt - headless checks for the wall tones.
+// Run with: nvgt -I include tests/wall_tones_selftest.nvgt
+// No audio device is needed and no sound is heard: the checks are on the plan (which
+// direction sounds, how loud, which side) and on the handles being freed.
+#include "../include/wall_tones.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok)
+{
+	if (ok)
+		print("PASS " + name);
+	else
+	{
+		print("FAIL " + name);
+		failures++;
+	}
+}
+
+bool near(double a, double b)
+{
+	double d = a - b;
+	if (d < 0)
+		d = -d;
+	return d < 0.0001;
+}
+
+class grid_walls : wall_solid
+{
+	dictionary tiles;
+	bool is_solid(int x, int y) { return tiles.exists("" + x + "," + y); }
+	void set_tile(int x, int y) { tiles.set("" + x + "," + y, 1); }
+}
+
+class nothing_solid : wall_solid
+{
+	bool is_solid(int x, int y) { return false; }
+}
+
+void main()
+{
+	// the volume curve, range of four
+	wall_tones tones(4);
+	check("the wall next to you is at max volume", near(tones.volume_for_distance(1), tones.max_volume));
+	check("a wall at the edge of the range is at min volume", near(tones.volume_for_distance(4), tones.min_volume));
+	check("halfway out is between the two", tones.volume_for_distance(2) > tones.min_volume and tones.volume_for_distance(2) < tones.max_volume);
+	check("the curve is squared, not straight", near(tones.volume_for_distance(2), -24.0 + (24.0 * (2.0 / 3.0) * (2.0 / 3.0))));
+	check("closer is louder", tones.volume_for_distance(2) > tones.volume_for_distance(3));
+	check("a distance of one sounds", tones.audible_at(1));
+	check("a distance of exactly the range sounds", tones.audible_at(4));
+	check("a distance past the range is silent", !tones.audible_at(5));
+	check("a distance of zero is not a wall", !tones.audible_at(0));
+
+	// a range of one
+	wall_tones short_range(1);
+	check("a range of one sounds at max volume, not a divide by zero", near(short_range.volume_for_distance(1), short_range.max_volume));
+	check("a range of one still sounds at one tile", short_range.audible_at(1));
+	check("a range of one is silent at two tiles", !short_range.audible_at(2));
+
+	// the panning
+	check("left pans left", near(tones.pan_for_direction(-1), -1.0));
+	check("right pans right", near(tones.pan_for_direction(1), 1.0));
+	check("up stays in the middle", near(tones.pan_for_direction(0), 0.0));
+
+	// a wall in each direction, one tile away
+	grid_walls walls;
+	walls.set_tile(9, 10);  // left of the player at 10,10
+	walls.set_tile(11, 10); // right
+	walls.set_tile(10, 11); // up
+	walls.set_tile(10, 9);  // down
+	tones.plan(walls, 10, 10);
+	check("a wall to the left is one tile away", tones.tone_distance[0] == 1);
+	check("a wall to the right is one tile away", tones.tone_distance[1] == 1);
+	check("a wall above is one tile away", tones.tone_distance[2] == 1);
+	check("a wall below is one tile away", tones.tone_distance[3] == 1);
+	check("the left tone pans left", near(tones.tone_pan[0], -1.0));
+	check("the right tone pans right", near(tones.tone_pan[1], 1.0));
+	check("the up tone stays in the middle", near(tones.tone_pan[2], 0.0));
+	check("the down tone stays in the middle", near(tones.tone_pan[3], 0.0));
+	check("every tone is at max volume at one tile", near(tones.tone_volume[0], tones.max_volume) and near(tones.tone_volume[3], tones.max_volume));
+	check("planning opens no sound", @tones.wall_left == null and @tones.wall_down == null);
+
+	// a wall further away, and one out of range
+	grid_walls far;
+	far.set_tile(12, 10);  // two to the right
+	far.set_tile(20, 10);  // eight to the right, out of range
+	tones.plan(far, 10, 10);
+	check("a wall two tiles away is found at two", tones.tone_distance[1] == 2);
+	check("a wall two tiles away is quieter than one tile", tones.tone_volume[1] < tones.max_volume);
+	check("a wall past the range is not found", tones.tone_distance[0] == -1);
+	check("a silent direction has no volume", tones.tone_volume[0] == 0.0);
+
+	// a wall at exactly the range
+	grid_walls edge;
+	edge.set_tile(14, 10); // four to the right, the range is four
+	tones.plan(edge, 10, 10);
+	check("a wall at exactly the range is found", tones.tone_distance[1] == 4);
+	check("a wall at exactly the range sounds", tones.tone_volume[1] != 0.0 and near(tones.tone_volume[1], tones.min_volume));
+
+	// the nearest wall in a direction wins
+	grid_walls nearest;
+	nearest.set_tile(8, 10);
+	nearest.set_tile(9, 10);
+	check("the nearest wall in a direction is the one reported", tones.find_wall_distance(nearest, 10, 10, -1, 0) == 1);
+
+	// nothing is solid
+	nothing_solid empty;
+	tones.plan(empty, 10, 10);
+	check("nothing solid leaves every direction silent", tones.tone_distance[0] == -1 and tones.tone_distance[1] == -1 and tones.tone_distance[2] == -1 and tones.tone_distance[3] == -1);
+	check("nothing solid leaves every volume at zero", tones.tone_volume[0] == 0.0 and tones.tone_volume[1] == 0.0);
+
+	// no map at all
+	wall_solid@ none = null;
+	check("no solid test finds no wall", tones.find_wall_distance(none, 10, 10, 1, 0) == -1);
+	tones.plan(none, 10, 10);
+	check("planning with no solid test leaves everything silent", tones.tone_distance[0] == -1 and tones.tone_distance[3] == -1);
+	tones.start();
+	tones.update(none, 10, 10);
+	check("updating with no solid test does not throw", true);
+	tones.stop();
+
+	// a range of zero and a range below it
+	wall_tones no_range(0);
+	check("a range of zero sounds for nothing", !no_range.audible_at(1));
+	check("a range of zero finds nothing", no_range.find_wall_distance(walls, 10, 10, -1, 0) == -1);
+
+	// a different volume range
+	wall_tones custom(4);
+	custom.set_volume_range(-40.0, -6.0);
+	check("the loud end of a custom range is used", near(custom.volume_for_distance(1), -6.0));
+	check("the quiet end of a custom range is used", near(custom.volume_for_distance(4), -40.0));
+
+	// the files can be changed
+	wall_tones named(4);
+	named.set_files("a.ogg", "b.ogg", "c.ogg", "d.ogg");
+	check("the left file was changed", named.left_file == "a.ogg");
+	check("the right file was changed", named.right_file == "b.ogg");
+	check("the up file was changed", named.up_file == "c.ogg");
+	check("the down file was changed", named.down_file == "d.ogg");
+
+	// starting and stopping repeatedly
+	wall_tones cycling(4);
+	for (int i = 0; i < 20; i++)
+	{
+		cycling.start();
+		cycling.stop();
+	}
+	check("twenty start and stop pairs leave the tones stopped", !cycling.enabled);
+	check("stopping frees the left handle", @cycling.wall_left == null);
+	check("stopping frees the right handle", @cycling.wall_right == null);
+	check("stopping frees the up handle", @cycling.wall_up == null);
+	check("stopping frees the down handle", @cycling.wall_down == null);
+	cycling.start();
+	check("starting again leaves the tones running", cycling.enabled);
+	// a wall is planned for even though this machine has no sound device to make a tone with
+	cycling.plan(walls, 10, 10);
+	check("updating next to a wall still plans the tone", cycling.tone_distance[0] == 1);
+	cycling.stop();
+	check("stopping again frees everything", @cycling.wall_left == null and @cycling.wall_down == null);
+
+	// a stopped set of tones does nothing
+	wall_tones idle(4);
+	idle.update(walls, 10, 10);
+	check("updating while stopped opens no sound", @idle.wall_left == null);
+	check("updating while stopped still plans nothing", idle.tone_distance[0] == -1);
+
+	print("---");
+	if (failures == 0)
+		print("all checks passed");
+	else
+		print(failures + " check(s) failed");
+	exit();
+}

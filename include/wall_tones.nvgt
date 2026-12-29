@@ -1,0 +1,281 @@
+/*
+wall_tones.nvgt
+
+Wall tones: a looping tone per direction that tells the player where a wall is and how far
+away it is. Each tone plays only while there is a wall in that direction within range, gets
+louder as the wall gets closer, and is panned left or right.
+
+The tones are four: left, right, up and down. Up and down sit in the middle of the stereo
+field, because a top-down grid has no depth to pan across; left and right pan fully to their
+side.
+
+**What the caller supplies.** The module never looks at a map of its own. `update` takes a
+`wall_solid` and calls `is_solid(x, y)` on it, so it works with collider.nvgt, with the map
+module, or with whatever a game already uses to know what is solid:
+
+```
+class my_walls : wall_solid {
+	bool is_solid(int x, int y) { return collider_index_at(x, y) >= 0; }
+}
+```
+
+The default `wall_solid` says nothing is solid, so a game that passes one by mistake hears
+nothing rather than the wrong thing.
+
+**What the four tones are doing.** `plan(solid, x, y)` works out, for each direction, the
+distance to the first solid tile, the volume that distance gets, and the pan that direction
+gets. It fills `tone_distance`, `tone_volume` and `tone_pan`, indexed left, right, up, down, and
+it never touches a sound. `update` calls `plan` and then starts, adjusts or stops each tone.
+A game that wants to show the same information some other way can read the three arrays.
+
+**Volume.** A wall one step away is at max_volume and a wall at exactly max_distance is at
+min_volume, on a squared curve between them: the tone stays quiet until the wall is close.
+A range of one means the wall right next to the player, so it sounds at max_volume.
+
+**Sounds.** Each tone's sound is made the first time that tone is needed, and stop frees all
+four, so starting and stopping repeatedly does not leak and does not leave a stale handle. A
+game that starts the tones and never comes near a wall never opens a sound at all. A tone whose
+sound cannot be made is simply silent: the module does not throw for it.
+*/
+class wall_solid
+{
+	bool is_solid(int x, int y)
+	{
+		return false;
+	}
+}
+
+class wall_tones
+{
+	sound@ wall_left = null;
+	sound@ wall_right = null;
+	sound@ wall_up = null;
+	sound@ wall_down = null;
+	bool enabled = false;
+	int max_distance = 4;
+	float max_volume = 0.0;
+	float min_volume = -24.0;
+	string left_file = "sounds/wall_left.ogg";
+	string right_file = "sounds/wall_right.ogg";
+	string up_file = "sounds/wall_north.ogg";
+	string down_file = "sounds/wall_south.ogg";
+
+	// left, right, up, down, in that order
+	int[] tone_distance = {-1, -1, -1, -1};
+	float[] tone_volume = {0.0, 0.0, 0.0, 0.0};
+	float[] tone_pan = {-1.0, 1.0, 0.0, 0.0};
+
+	wall_tones(int max_dist = 4)
+	{
+		max_distance = max_dist;
+	}
+
+	void set_files(string left_path, string right_path, string up_path, string down_path)
+	{
+		left_file = left_path;
+		right_file = right_path;
+		up_file = up_path;
+		down_file = down_path;
+	}
+
+	void set_volume_range(float min_vol, float max_vol = 0.0)
+	{
+		min_volume = min_vol;
+		max_volume = max_vol;
+	}
+
+	void start()
+	{
+		enabled = true;
+	}
+
+	void stop()
+	{
+		enabled = false;
+		free_sound(wall_left);
+		@wall_left = null;
+		free_sound(wall_right);
+		@wall_right = null;
+		free_sound(wall_up);
+		@wall_up = null;
+		free_sound(wall_down);
+		@wall_down = null;
+	}
+
+	// Work out what the four tones should be doing, without touching a sound.
+	void plan(wall_solid@ solid, int x, int y)
+	{
+		int[] dx = {-1, 1, 0, 0};
+		int[] dy = {0, 0, 1, -1};
+		for (int i = 0; i < 4; i++)
+		{
+			int dist = find_wall_distance(solid, x, y, dx[i], dy[i]);
+			tone_distance[i] = dist;
+			tone_pan[i] = pan_for_direction(dx[i]);
+			tone_volume[i] = 0.0;
+			if (audible_at(dist))
+				tone_volume[i] = volume_for_distance(dist);
+		}
+	}
+
+	void update(wall_solid@ solid, int x, int y)
+	{
+		if (!enabled or @solid == null)
+			return;
+		plan(solid, x, y);
+
+		if (audible_at(tone_distance[0]))
+		{
+			if (@wall_left == null)
+				@wall_left = make_sound(left_file);
+			if (@wall_left != null)
+			{
+				wall_left.set_pan(tone_pan[0]);
+				wall_left.set_volume(tone_volume[0]);
+				if (!wall_left.playing)
+					wall_left.play_looped();
+			}
+		}
+		else if (@wall_left != null and wall_left.playing)
+			wall_left.stop();
+
+		if (audible_at(tone_distance[1]))
+		{
+			if (@wall_right == null)
+				@wall_right = make_sound(right_file);
+			if (@wall_right != null)
+			{
+				wall_right.set_pan(tone_pan[1]);
+				wall_right.set_volume(tone_volume[1]);
+				if (!wall_right.playing)
+					wall_right.play_looped();
+			}
+		}
+		else if (@wall_right != null and wall_right.playing)
+			wall_right.stop();
+
+		if (audible_at(tone_distance[2]))
+		{
+			if (@wall_up == null)
+				@wall_up = make_sound(up_file);
+			if (@wall_up != null)
+			{
+				wall_up.set_pan(tone_pan[2]);
+				wall_up.set_volume(tone_volume[2]);
+				if (!wall_up.playing)
+					wall_up.play_looped();
+			}
+		}
+		else if (@wall_up != null and wall_up.playing)
+			wall_up.stop();
+
+		if (audible_at(tone_distance[3]))
+		{
+			if (@wall_down == null)
+				@wall_down = make_sound(down_file);
+			if (@wall_down != null)
+			{
+				wall_down.set_pan(tone_pan[3]);
+				wall_down.set_volume(tone_volume[3]);
+				if (!wall_down.playing)
+					wall_down.play_looped();
+			}
+		}
+		else if (@wall_down != null and wall_down.playing)
+			wall_down.stop();
+	}
+
+	// How many tiles away the first solid tile in that direction is, or -1 for none in range.
+	int find_wall_distance(wall_solid@ solid, int x, int y, int dx, int dy)
+	{
+		if (@solid == null or max_distance < 1)
+			return -1;
+		for (int i = 1; i <= max_distance; i++)
+		{
+			if (solid.is_solid(x + (dx * i), y + (dy * i)))
+				return i;
+		}
+		return -1;
+	}
+
+	// A wall at exactly max_distance is the far edge of hearing: it sounds, at min_volume.
+	bool audible_at(int dist)
+	{
+		return dist >= 1 and dist <= max_distance;
+	}
+
+	float volume_for_distance(int dist)
+	{
+		if (max_distance <= 1)
+			return max_volume; // the only wall there can be is the one next to the player
+		float t = float(max_distance - dist) / float(max_distance - 1);
+		if (t < 0.0)
+			t = 0.0;
+		if (t > 1.0)
+			t = 1.0;
+		return min_volume + ((max_volume - min_volume) * t * t);
+	}
+
+	float pan_for_direction(int dx)
+	{
+		if (dx < 0)
+			return -1.0;
+		if (dx > 0)
+			return 1.0;
+		return 0.0;
+	}
+
+	void update_dir(sound@ s, wall_solid@ solid, int x, int y, int dx, int dy, string file, float pan)
+	{
+		if (@s == null)
+			return;
+		int dist = find_wall_distance(solid, x, y, dx, dy);
+		if (audible_at(dist))
+		{
+			float vol = volume_for_distance(dist);
+			if (!s.playing)
+			{
+				if (s.active)
+				{
+					s.set_pan(pan);
+					s.set_volume(vol);
+					s.play_looped();
+				}
+			}
+			else
+			{
+				s.set_pan(pan);
+				s.set_volume(vol);
+			}
+		}
+		else if (s.playing)
+			s.stop();
+	}
+
+	private sound@ make_sound(const string&in file)
+	{
+		if (file == "")
+			return null;
+		sound@ s = null;
+		try
+		{
+			@s = sound();
+			s.load(file);
+		}
+		catch
+		{
+			@s = null;
+		}
+		return s;
+	}
+
+	private void free_sound(sound@ s)
+	{
+		if (@s == null)
+			return;
+		if (s.playing)
+			s.stop();
+		if (s.active)
+			s.close();
+	}
+}

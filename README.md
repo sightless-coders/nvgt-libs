@@ -35,7 +35,8 @@ LICENSE) with the credits above kept intact.
 
 ```
 include/            one .nvgt per CAEpy .py module, plus cards, collider, dice, door,
-                    game_object, hazard, map, music_system, scoreboard and game_skeleton
+                    game_object, hazard, map, music_system, scoreboard, wall_tones and
+                    game_skeleton
 examples/sound_maze/ a small playable game built on the framework
 examples/game_skeleton/ the skeleton game, with its sounds
 tests/              headless checks, one selftest per library
@@ -681,6 +682,65 @@ saving and loading are proved too: the accuracy maths including no swaps at all,
 with a tie on the round and a tie on both, the cap and no cap, every field surviving a save and
 a reload, a missing file, a corrupt file, a name with a tab and a line break, clearing, and
 the strings a menu shows.
+
+## wall_tones
+
+Four looping tones that say where the walls are: one each for left, right, up and down, each
+playing only while there is a wall in that direction within range, louder as the wall gets
+closer, panned to its side.
+
+**What the caller supplies.** The module never reads a map of its own. `update` takes a
+`wall_solid`, an object with `is_solid(x, y)`, so it works with `collider.nvgt`, with the map
+module, or with whatever a game already uses:
+
+```
+#include "collider.nvgt"
+#include "wall_tones.nvgt"
+
+class my_walls : wall_solid {
+	bool is_solid(int x, int y) { return collider_index_at(x, y) >= 0; }
+}
+
+void main() {
+	my_walls walls;
+	wall_tones tones(4);
+	tones.start();
+	// once a frame
+	tones.update(walls, player_x, player_y);
+}
+```
+
+The default `wall_solid` says nothing is solid, so passing one by mistake is silence, not
+wrong information.
+
+- `wall_tones(max_distance)`: the range in tiles, 4 by default.
+- `start()` and `stop()`: `stop` frees all four sounds, so starting and stopping repeatedly
+  does not leak and leaves no stale handle. Sounds are made the first time a tone is needed,
+  so a game that starts the tones and never comes near a wall never opens one.
+- `update(solid, x, y)`: once a frame, with the player's tile.
+- `plan(solid, x, y)`: works out what the four tones should be doing without touching a sound,
+  into `tone_distance`, `tone_volume` and `tone_pan`, indexed left, right, up, down. `update`
+  calls it, and a game that wants to show the same information another way can read it.
+- `set_files(left, right, up, down)` and `set_volume_range(min, max)`: the four sound files and
+  the volume in dB at the quiet and loud ends. The defaults are `sounds/wall_left.ogg`,
+  `sounds/wall_right.ogg`, `sounds/wall_north.ogg` and `sounds/wall_south.ogg`, with -24 dB at
+  the edge of the range and 0 dB next to the wall.
+- `volume_for_distance(dist)`, `audible_at(dist)`, `pan_for_direction(dx)`,
+  `find_wall_distance(solid, x, y, dx, dy)`: the pieces, for a game that wants them on their own.
+
+**The three things that changed from the original, all of them bugs.** The volume curve divided
+by `max_distance - 1`, which is zero at a range of one; a range of one now means the wall right
+next to the player and sounds at max volume. A wall exactly at the range was excluded, so a
+range of four only sounded for walls one to three tiles away; a wall at exactly the range is
+now the far edge of hearing, at min volume, which is what the curve was built for. And the
+sounds were created but never freed on stop, and only loaded when not active; each tone's sound
+is now made when first needed and freed by `stop`.
+
+`tests/wall_tones_selftest.nvgt` checks the volume curve and its ends, the squared shape, a
+range of one, a wall at exactly the range and past it, a wall in each direction with the right
+pan, the nearest wall winning, nothing solid, no solid test at all, a custom volume range, and
+twenty start and stop pairs freeing every handle. It needs no audio device: it checks the plan,
+not a heard tone.
 
 ## Building
 
