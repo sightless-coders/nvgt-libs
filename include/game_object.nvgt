@@ -1,0 +1,165 @@
+/*
+game_object.nvgt
+
+Game objects: rectangles on the map that block the player, carry text to speak, and keep a
+looping sound at their centre so they can be found by ear. A game_object is a collider from
+collider.nvgt with those two things added, so everything that already understands colliders
+understands these.
+
+Called game_object.nvgt rather than object.nvgt because include/object.nvgt is already the
+CAEpy world object, a different thing entirely. The names inside are the ones the module came
+with: spawn_object, destroy_all_objects, interact_last_collider, the objects array.
+
+The library knows nothing about the game. The pool the object sounds play in, where the player
+is, and how to speak all arrive through an object_host the caller subclasses against its own
+names.
+
+Requires collider.nvgt, which it does not include for you: NVGT has no include guard, so a
+game that already includes collider.nvgt would get every name twice. Include collider.nvgt
+first, then this. The sound_pool.nvgt that ships with NVGT is included here.
+*/
+#include "sound_pool.nvgt"
+
+// What the library asks the game for. Subclass it and override the parts you have.
+class object_host
+{
+// where the object sounds play
+sound_pool@ pool()
+{
+return null;
+}
+
+double player_x()
+{
+return 0;
+}
+
+double player_y()
+{
+return 0;
+}
+
+double player_z()
+{
+return 0;
+}
+
+// say something to the player
+void speak_text(const string&in text)
+{
+}
+}
+
+game_object@[] objects(0);
+
+class game_object : collider
+{
+string objsound;
+int sound_slot;
+int sx;
+int sy;
+int sz;
+
+game_object(int min_x, int max_x, int min_y, int max_y, string text = "", string sound_file = "")
+{
+super(min_x, max_x, min_y, max_y, text);
+objsound = sound_file;
+sx = (min_x + max_x) / 2;
+sy = (min_y + max_y) / 2;
+sz = 0;
+sound_slot = -1;
+}
+
+// Start the looping sound at the rectangle's centre. Called on the object that is already in the
+// objects array, so the slot is stored where it will be found again.
+void start_sound(object_host@ host)
+{
+if (objsound == "")
+return;
+sound_pool@ pool = host.pool();
+if (@pool == null)
+return;
+sound_slot = pool.play_3d(objsound, float(host.player_x()), float(host.player_y()), float(host.player_z()), float(sx), float(sy), float(sz), 0.0, true);
+}
+
+/* Speak the object's text with its own beacon held quiet.
+ *
+ * Only this object's sound is paused, not the whole pool. The reason to pause at all is so the
+ * beacon does not talk over the text; pausing everything would stop the game's music, footsteps
+ * and every other beacon for the length of every interaction, which is a side effect nobody
+ * asked for. A host that does want everything quiet can do it inside speak_text().
+ */
+void interact(object_host@ host)
+{
+sound_pool@ pool = host.pool();
+bool held = @pool != null and sound_slot >= 0;
+if (held)
+pool.pause_sound(sound_slot);
+if (interact_text != "")
+host.speak_text(interact_text);
+if (held)
+pool.resume_sound(sound_slot);
+}
+}
+
+void spawn_object(object_host@ host, int minx, int maxx, int miny, int maxy, string interact_text, string objsound)
+{
+game_object o(minx, maxx, miny, maxy, interact_text, objsound);
+int idx = add_collider(o);
+if (idx < 0)
+return;
+// add_collider puts the object at the end of the collider list and returns where it went, so the
+// objects array is kept the same shape and the same indices
+if (idx >= int(objects.length()))
+objects.resize(idx + 1);
+@objects[idx] = @o;
+o.start_sound(host);
+}
+
+/* Stop every object's own sound and forget the objects.
+ *
+ * The colliders they put in the world stay: they are the level's geometry as far as collider.nvgt
+ * is concerned, and a caller that is changing level clears them with clear_colliders(). An object
+ * that is gone but whose collider is still there speaks the collider's text, which is the
+ * fallback below.
+ */
+void destroy_all_objects(object_host@ host)
+{
+sound_pool@ pool = host.pool();
+for (uint i = 0; i < objects.length(); i++)
+{
+game_object@ o = objects[i];
+if (@o == null)
+continue;
+if (@pool != null and o.sound_slot >= 0)
+{
+pool.destroy_sound(o.sound_slot);
+o.sound_slot = -1;
+}
+}
+objects.resize(0);
+}
+
+bool interact_last_collider(object_host@ host, int x, int y)
+{
+if (!can_interact(last_collider_index, x, y))
+return false;
+
+// the object at that index, if there is one and it is still there
+game_object@ o = null;
+if (last_collider_index >= 0 and last_collider_index < int(objects.length()))
+@o = @objects[last_collider_index];
+if (@o != null)
+{
+o.interact(host);
+return true;
+}
+
+// a plain collider, or an object whose entry is gone: fall back to the collider's own text
+collider@ c = null;
+if (last_collider_index >= 0 and last_collider_index < int(colliders.length()))
+@c = @colliders[last_collider_index];
+if (@c != null and c.interact_text != "")
+host.speak_text(c.interact_text);
+return true;
+}

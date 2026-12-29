@@ -1,0 +1,266 @@
+// object_selftest.nvgt - headless checks for the object library.
+// Run with: nvgt -I include tests/object_selftest.nvgt
+// No audio device is used: the pool here records what it was asked to do, and the host
+// records what it was asked to say.
+#include "../include/collider.nvgt"
+#include "../include/game_object.nvgt"
+
+int failures = 0;
+
+void check(string name, bool ok)
+{
+	if (ok)
+		print("PASS " + name);
+	else
+	{
+		print("FAIL " + name);
+		failures++;
+	}
+}
+
+string[] events(0);
+
+class recording_pool : sound_pool
+{
+	recording_pool() { super(100); }
+
+	int play_calls = 0;
+	string last_file;
+	float last_lx;
+	float last_ly;
+	float last_lz;
+	float last_sx;
+	float last_sy;
+	float last_sz;
+	bool last_looping;
+	int next_slot = 0;
+
+	int play_3d(string filename, float listener_x, float listener_y, float listener_z, float sound_x, float sound_y, float sound_z, double rotation, bool looping, bool persistent = false)
+	{
+		play_calls++;
+		last_file = filename;
+		last_lx = listener_x;
+		last_ly = listener_y;
+		last_lz = listener_z;
+		last_sx = sound_x;
+		last_sy = sound_y;
+		last_sz = sound_z;
+		last_looping = looping;
+		events.insert_last("play:" + filename);
+		return next_slot++;
+	}
+
+	bool pause_sound(int slot)
+	{
+		events.insert_last("pause:" + slot);
+		return true;
+	}
+
+	bool resume_sound(int slot)
+	{
+		events.insert_last("resume:" + slot);
+		return true;
+	}
+
+	bool destroy_sound(int slot)
+	{
+		events.insert_last("destroy:" + slot);
+		return true;
+	}
+}
+
+class test_host : object_host
+{
+	recording_pool pool_ref;
+	string[] said(0);
+
+	sound_pool@ pool() { return pool_ref; }
+	double player_x() { return 10; }
+	double player_y() { return 20; }
+	double player_z() { return 0; }
+	void speak_text(const string&in text)
+	{
+		said.insert_last(text);
+		events.insert_last("say:" + text);
+	}
+}
+
+// a host with a speaker but no pool at all
+class no_pool_host : object_host
+{
+	string[] said(0);
+	void speak_text(const string&in text) { said.insert_last(text); }
+}
+
+// a host with a pool but no speaker: the default speak_text does nothing
+class no_speaker_host : object_host
+{
+	recording_pool pool_ref;
+	sound_pool@ pool() { return pool_ref; }
+	double player_x() { return 0; }
+	double player_y() { return 0; }
+	double player_z() { return 0; }
+}
+
+int count_of(string prefix)
+{
+	int n = 0;
+	for (uint i = 0; i < events.length(); i++)
+		if (events[i].starts_with(prefix))
+			n++;
+	return n;
+}
+
+string said_at(string[] arr, int i)
+{
+	if (i >= 0 and i < int(arr.length()))
+		return arr[i];
+	return "<nothing said>";
+}
+
+int index_of(string entry)
+{
+	for (uint i = 0; i < events.length(); i++)
+		if (events[i] == entry)
+			return int(i);
+	return -1;
+}
+
+void main()
+{
+	test_host host;
+
+	// an empty world
+	check("a new world has no objects", objects.length() == 0);
+	check("a new world has no colliders", colliders.length() == 0);
+	check("interacting with nothing reports false", !interact_last_collider(host, 0, 0));
+
+	// one object, with a sound
+	spawn_object(host, 2, 4, 2, 4, "a chest", "sounds/chest.ogg");
+	check("the object is in the objects list", objects.length() == 1);
+	check("the object is a collider too", colliders.length() == 1);
+	check("the object handle is valid", @objects[0] != null);
+	check("the object reads back its text", objects[0].interact_text == "a chest");
+	check("the object reads back its sound", objects[0].objsound == "sounds/chest.ogg");
+	check("the sound was played once", host.pool_ref.play_calls == 1);
+	check("the sound file was the object's", host.pool_ref.last_file == "sounds/chest.ogg");
+	check("the sound loops", host.pool_ref.last_looping);
+	check("the object holds a sound slot", objects[0].sound_slot >= 0);
+	check("the sound sits at the centre of the rectangle", host.pool_ref.last_sx == 3 and host.pool_ref.last_sy == 3);
+	check("the sound sits at ground level", host.pool_ref.last_sz == 0);
+	check("the listener is the player", host.pool_ref.last_lx == 10 and host.pool_ref.last_ly == 20);
+
+	// integer centres, as his version did: (0 + 5) / 2 is 2
+	spawn_object(host, 0, 5, 0, 5, "a barrel", "sounds/barrel.ogg");
+	check("a second object goes to the next index", objects.length() == 2);
+	check("the second sound was played", host.pool_ref.play_calls == 2);
+	check("a wide rectangle centres on integer division", objects[1].sx == 2 and objects[1].sy == 2);
+	check("the two objects have different slots", objects[0].sound_slot != objects[1].sound_slot);
+
+	// an object with no sound still exists and still speaks
+	spawn_object(host, 8, 9, 8, 9, "a sign", "");
+	check("an object with no sound is added", objects.length() == 3);
+	check("an object with no sound has no slot", objects[2].sound_slot == -1);
+	check("an object with no sound plays nothing", host.pool_ref.play_calls == 2);
+
+	// a plain collider alongside the objects
+	spawn_collider(12, 13, 12, 13, "a wall");
+	check("a plain collider does not enter the objects list", objects.length() == 3);
+	check("the plain collider is in the collider list", colliders.length() == 4);
+
+	// speaking an object once, with its own sound held
+	events.resize(0);
+	check("bumping the object records it", bump_collider(3, 2));
+	check("the object is one step away", can_interact(last_collider_index, 3, 1));
+	check("interacting with the object reports true", interact_last_collider(host, 3, 1));
+	check("the object was spoken once", host.said.length() == 1);
+	check("the object spoke its text", said_at(host.said, 0) == "a chest");
+	check("the object's sound was paused once", count_of("pause:") == 1);
+	check("the object's sound was resumed once", count_of("resume:") == 1);
+	check("only the object's own slot was paused", count_of("pause:" + objects[0].sound_slot) == 1);
+	check("no other sound was touched", count_of("pause:") + count_of("resume:") == 2);
+	check("the pause came before the speech", index_of("pause:" + objects[0].sound_slot) < index_of("say:a chest"));
+	check("the resume came after the speech", index_of("resume:" + objects[0].sound_slot) > index_of("say:a chest"));
+
+	// nothing happens from two tiles away
+	events.resize(0);
+	check("bumping the object again records it", bump_collider(3, 2));
+	check("two tiles away is not one step", !can_interact(last_collider_index, 5, 5));
+	check("interacting from two tiles away reports false", !interact_last_collider(host, 5, 5));
+	check("interacting from two tiles away says nothing", host.said.length() == 1);
+
+	// the plain collider falls back to its own text
+	events.resize(0);
+	check("bumping the plain collider records it", bump_collider(12, 13));
+	check("interacting with the plain collider reports true", interact_last_collider(host, 12, 11));
+	check("the plain collider spoke its own text", host.said.length() == 2 and said_at(host.said, 1) == "a wall");
+	check("the plain collider touched no sound", count_of("pause:") == 0);
+
+	// an object with no sound speaks without touching the pool
+	events.resize(0);
+	check("bumping the silent object records it", bump_collider(8, 9));
+	check("interacting with the silent object reports true", interact_last_collider(host, 8, 7));
+	check("the silent object spoke its text", host.said.length() == 3 and said_at(host.said, 2) == "a sign");
+	check("the silent object touched no sound", count_of("pause:") == 0);
+
+	// the objects list and the collider list disagreeing must not throw
+	events.resize(0);
+	objects.resize(0);
+	check("bumping the first object still records it", bump_collider(3, 2));
+	check("a missing object entry still interacts", interact_last_collider(host, 3, 1));
+	check("a missing object entry falls back to the collider text", host.said.length() == 4 and said_at(host.said, 3) == "a chest");
+	check("a missing object entry touches no sound", count_of("pause:") == 0);
+
+	// destroying everything stops the sounds and forgets the objects
+	events.resize(0);
+	clear_colliders();
+	spawn_object(host, 2, 4, 2, 4, "a chest", "sounds/chest.ogg");
+	spawn_object(host, 6, 8, 6, 8, "a barrel", "sounds/barrel.ogg");
+	int slot_a = objects[0].sound_slot;
+	int slot_b = objects[1].sound_slot;
+	destroy_all_objects(host);
+	check("destroying leaves no objects", objects.length() == 0);
+	check("destroying stopped the first sound", count_of("destroy:" + slot_a) == 1);
+	check("destroying stopped the second sound", count_of("destroy:" + slot_b) == 1);
+	check("destroying stopped only the objects' sounds", count_of("destroy:") == 2);
+	check("destroying leaves the colliders alone", colliders.length() == 2);
+	check("the leftover collider can still be bumped", bump_collider(2, 2));
+	check("the colliders still speak after destroying", interact_last_collider(host, 2, 1));
+	check("the leftover collider spoke its text", said_at(host.said, int(host.said.length()) - 1) == "a chest");
+
+	// a host with no pool at all
+	clear_colliders();
+	no_pool_host poor;
+	spawn_object(poor, 2, 4, 2, 4, "a chest", "sounds/chest.ogg");
+	check("an object spawns with no pool", objects.length() == 1);
+	check("an object with no pool has no slot", objects[0].sound_slot == -1);
+	bump_collider(3, 2);
+	check("interacting with no pool reports true", interact_last_collider(poor, 3, 1));
+	check("interacting with no pool still speaks", poor.said.length() == 1 and said_at(poor.said, 0) == "a chest");
+
+	// a host with a pool but no speaker
+	clear_colliders();
+	no_speaker_host quiet;
+	spawn_object(quiet, 2, 4, 2, 4, "a chest", "sounds/chest.ogg");
+	events.resize(0);
+	bump_collider(3, 2);
+	check("interacting with no speaker reports true", interact_last_collider(quiet, 3, 1));
+	check("interacting with no speaker still holds the sound", count_of("pause:") == 1 and count_of("resume:") == 1);
+
+	// an object with no text holds its sound and says nothing
+	clear_colliders();
+	spawn_object(host, 2, 4, 2, 4, "", "sounds/chest.ogg");
+	int before = host.said.length();
+	events.resize(0);
+	bump_collider(3, 2);
+	check("a textless object still interacts", interact_last_collider(host, 3, 1));
+	check("a textless object says nothing", host.said.length() == before);
+	check("a textless object still holds its sound", count_of("pause:") == 1 and count_of("resume:") == 1);
+
+	print("---");
+	if (failures == 0)
+		print("all checks passed");
+	else
+		print(failures + " check(s) failed");
+	exit();
+}

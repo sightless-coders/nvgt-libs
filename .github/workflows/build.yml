@@ -82,6 +82,14 @@ jobs:
           "$NVGT" -I include tests/collider_selftest.nvgt 2>&1 | tee /tmp/collider.log
           { echo '## Collider selftest'; echo; echo '```'; tail -2 /tmp/collider.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run the game object selftest
+        env:
+          NVGT: ${{ steps.nvgt.outputs.path }}/nvgt
+        run: |
+          set -o pipefail
+          "$NVGT" -I include tests/game_object_selftest.nvgt 2>&1 | tee /tmp/game_object.log
+          { echo '## Game object selftest'; echo; echo '```'; tail -2 /tmp/game_object.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Run the dice selftest
         env:
           NVGT: ${{ steps.nvgt.outputs.path }}/nvgt

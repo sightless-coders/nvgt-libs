@@ -34,8 +34,8 @@ LICENSE) with the credits above kept intact.
 ## What is in the box
 
 ```
-include/            one .nvgt per CAEpy .py module, plus cards, collider, dice, door, hazard,
-                    map, music_system and game_skeleton
+include/            one .nvgt per CAEpy .py module, plus cards, collider, dice, door,
+                    game_object, hazard, map, music_system and game_skeleton
 examples/sound_maze/ a small playable game built on the framework
 examples/game_skeleton/ the skeleton game, with its sounds
 tests/              headless checks, one selftest per library
@@ -158,6 +158,76 @@ void main() {
 
 `tests/collider_selftest.nvgt` checks it with a pool that records instead of playing, so it
 runs headless in CI with the other selftests.
+
+## game_object
+
+Objects on the map that keep a sound at their centre and say something when the player
+interacts with them: chests, signs, machines, anything a player finds by ear and uses.
+
+It is the collider module with two things added, so a game_object is a collider and everything
+that already works with colliders works with these.
+
+- `game_object`: a `collider` with an `objsound`, the centre of its rectangle (`sx`, `sy`,
+  `sz`), and the `sound_slot` its looping sound plays in.
+- `object_host`: what the library asks the game for. Subclass it and override the parts you
+  have: `pool()` for the `sound_pool` the object sounds play in, `player_x()`, `player_y()`,
+  `player_z()` for the listener, and `speak_text(text)` for speech. Every one of them has a
+  safe default (no pool, the origin, silence), so a host that overrides nothing works and says
+  nothing, and a game with no pool or no speech still interacts without throwing.
+- `spawn_object(host, minx, maxx, miny, maxy, text, sound)`: makes the object, adds it as a
+  collider, starts its looping sound at the centre of the rectangle and keeps the handle in
+  `objects` at the same index as the collider. An empty sound name makes a silent object.
+- `interact_last_collider(host, x, y)`: speaks what the player is standing next to, and returns
+  false when the last collider bumped is not exactly one step from that position. Call it with
+  the tile the player is on, after `bump_collider` has recorded the bump.
+- `destroy_all_objects(host)`: stops the objects' own sounds and forgets them. The colliders
+  stay, because they are the level's geometry; a collider whose object is gone speaks its own
+  `interact_text`, so a level that is torn down does not go silent or throw.
+- `objects`: the list of objects, kept in step with `colliders` by index.
+
+**One object's sound is paused while it speaks, not the whole pool.** The reason to hold the
+sound at all is so the beacon does not talk over the text. Pausing the pool would stop the
+game's music, footsteps and every other beacon for as long as every interaction lasts, which is
+a side effect nobody asked for. If a game does want everything quiet, it can pause the pool
+inside its own `speak_text`.
+
+```
+#include "collider.nvgt"
+#include "game_object.nvgt"
+
+class my_host : object_host {
+	sound_pool p;
+	sound_pool@ pool() { return p; }
+	double player_x() { return px; }
+	double player_y() { return py; }
+	void speak_text(const string&in text) { /* your speech call here */ }
+	double px = 0;
+	double py = 0;
+}
+
+void main() {
+	my_host host;
+	spawn_object(host, 2, 4, 2, 4, "a chest", "sounds/chest.ogg");
+	// the player walks into the chest at (3, 3), then presses interact
+	bump_collider(3, 3);
+	interact_last_collider(host, 3, 2);
+}
+```
+
+Include `collider.nvgt` first and then `game_object.nvgt`. NVGT has no include guard, so
+this module does not include the collider one for you: a game that already includes it would
+otherwise get every collider name twice. The `sound_pool.nvgt` that ships with NVGT is included
+here.
+
+The module is `game_object.nvgt` because `include/object.nvgt` is already the CAEpy world
+object, which is a different thing. The names inside are the ones it came with.
+
+`tests/game_object_selftest.nvgt` checks it with a pool and a host that record instead of
+playing and speaking, so it runs headless in CI: spawning, the sound landing at the centre of
+the rectangle, the listener being the player, interaction speaking once with only its own sound
+held and in the right order, a silent object, a textless object, the fallback to a plain
+collider's text, a missing object entry, destroying everything, and a host with no pool or no
+speaker still interacting without throwing.
 
 ## dice
 
