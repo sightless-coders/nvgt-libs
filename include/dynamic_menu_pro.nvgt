@@ -17,6 +17,10 @@
  * speech.nvgt), anything above 0 speaks through the screen reader (`screen_reader_speak`). `force_sapi`
  * still forces the synthesiser, through a tts_voice you can supply.
  *
+ * The loop waits at the top, before anything reads a key. In this family of copies the wait sat at
+ * the bottom of the loop, where every key branch skipped it by continuing, so arrows were seen only
+ * by luck and Enter never returned a choice: 195 of 201 folders had that shape.
+ *
  * The fade no longer blocks. The original walked a sound one decibel at a time with `wait(delay)`
  * between steps, so fading the menu music from 0 to -50 dB at 50 ms froze the menu for two and a half
  * seconds. `fade()` now starts a fade on a `menu_fade` that the menu ticks in its own loop, so the
@@ -435,6 +439,12 @@ class dynamic_menu_pro {
 		voltimer.restart();
 
 		while(true) {
+			// Pump input first, before anything reads a key. NVGT only updates key state while the
+			// script yields, and every branch below that handles a key continues the loop, so a
+			// wait at the bottom of the loop is skipped by exactly the branches that need it:
+			// arrows are then seen only by luck and Enter never returns a choice. This was the
+			// first bug in the family of copies this module replaces, in 195 of 201 folders.
+			wait(1);
 			// housekeeping: the fade and the multi-letter buffer
 			music_fade.update();
 			if(multichar_timer.elapsed > 1000 && !multichar.is_empty()) multichar = "";
@@ -612,8 +622,6 @@ class dynamic_menu_pro {
 				speak_item = true;
 				continue;
 			}
-
-			wait(3);
 		}
 		running = false;
 		return -1;

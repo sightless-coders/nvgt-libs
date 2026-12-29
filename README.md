@@ -378,6 +378,12 @@ reader is, so the index machinery is gone rather than renamed. `speech_output` k
 callers: `0` is the synthesiser, anything above `0` is the screen reader, and one code path sits
 under both.
 
+**The loop pumps input at the top.** NVGT only updates key state while a script yields, and every
+key branch in this loop continues before the loop's own `wait()`. A wait at the bottom is therefore
+skipped by exactly the branches that need it: arrows are seen only by luck and Enter never returns a
+choice. In the family of copies this module replaces, that wait sat at the bottom in 195 of 201
+folders. It is the first statement of the loop here.
+
 **The fade is something the menu ticks.** The original faded music by sleeping inside the fade, so a
 menu could freeze while it faded. `menu_fade` steps one volume change per loop pass, and `update()`
 returns false once it is done.
