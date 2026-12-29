@@ -23,6 +23,10 @@ class peer_state {
 	uint64 epoch;
 	auth_server auth;
 	string session_key;
+	// A hash offered by a new player, held until that player proves they know the password it came
+	// from. Nothing is written to the accounts file before then, so a half finished registration
+	// leaves no account behind.
+	string pending_phc;
 	timer joined;
 	uint recent_messages;
 	timer recent_window;
@@ -34,6 +38,7 @@ class peer_state {
 		authenticated = false;
 		epoch = 0;
 		session_key = "";
+		pending_phc = "";
 		recent_messages = 0;
 		recent_window.restart();
 		joined.restart();
@@ -194,12 +199,20 @@ class chat_server {
 				refuse(state, "there is no account called " + name + " on this server");
 				return;
 			}
-			string salt = random_bytes(16);
-			state.auth.begin_new(name, salt, PBKDF2_ITERATIONS, nonce);
+			string salt = random_bytes(PHC_SALT_BYTES);
+			if(!state.auth.begin_new(name, salt, ARGON2_MEMORY_KIB, ARGON2_ITERATIONS, ARGON2_PARALLELISM, nonce)) {
+				refuse(state, "the server could not make a random challenge");
+				return;
+			}
 			send_plain(state, state.auth.challenge_message());
 			return;
 		}
-		state.auth.begin_known(name, hex_to_string(known.salt_hex), known.iterations, nonce, known.stored_key_hex, known.server_key_hex);
+		// Everything the challenge names, the salt and the three cost numbers, is read out of the
+		// hash that is stored, so an account made with an older cost keeps working.
+		if(!state.auth.begin_known(name, known.phc, nonce)) {
+			refuse(state, "the account for " + name + " could not be read");
+			return;
+		}
 		send_plain(state, state.auth.challenge_message());
 	}
 
@@ -211,6 +224,14 @@ class chat_server {
 		if(!state.auth.verify(proof_hex)) {
 			refuse(state, "that password is not right for " + state.name);
 			return;
+		}
+		if(!state.pending_phc.is_empty()) {
+			account@ made = accounts.create(state.name, state.pending_phc);
+			state.pending_phc = "";
+			if(made is null) {
+				refuse(state, "the account could not be saved");
+				return;
+			}
 		}
 		welcome(state);
 	}
@@ -228,12 +249,17 @@ class chat_server {
 			refuse(state, "the account could not be created");
 			return;
 		}
-		account@ made = accounts.create(state.name, state.auth.salt_hex, state.auth.iterations, state.auth.stored_key_hex(), state.auth.server_key_hex());
-		if(made is null) {
-			refuse(state, "the account could not be saved");
+		// The hash is kept aside, and the login starts again from it, so that this player proves they
+		// know the password before anything is written to the accounts file. That also means the salt
+		// the session is built from is the one in the hash that will be stored, not one invented for a
+		// registration that might never finish.
+		state.pending_phc = state.auth.created_phc;
+		if(!state.auth.begin_known(state.name, state.pending_phc, random_bytes(24))) {
+			state.pending_phc = "";
+			refuse(state, "the account could not be created");
 			return;
 		}
-		welcome(state);
+		send_plain(state, state.auth.challenge_message());
 	}
 
 	private void welcome(peer_state@ state) {
@@ -241,6 +267,12 @@ class chat_server {
 		state.authenticated = true;
 		state.epoch = uptime.elapsed;
 		send_plain(state, state.auth.welcome_message());
+		// The hash that got this player in may have been made with a cheaper cost than the server
+		// now asks for. The only moment anyone can rehash it is now, while the player still has the
+		// password, so ask for a fresh one and keep the session going either way.
+		account@ stored = accounts.find(state.name);
+		if(stored !is null && pw_needs_rehash(stored.phc, ARGON2_MEMORY_KIB, ARGON2_ITERATIONS, ARGON2_PARALLELISM))
+			send_line(state, CHANNEL_SYSTEM, make_wire("rehash", ARGON2_MEMORY_KIB + " " + ARGON2_ITERATIONS + " " + ARGON2_PARALLELISM));
 		broadcast_system(state.name + " just came online.");
 		send_cue(state, "welcome");
 		for(uint i = 0; i < peers.length(); i++) {
@@ -302,6 +334,13 @@ class chat_server {
 			send_system(state, "Online: " + online_names() + ".");
 			return;
 		}
+		if(parsed.command == "rehash") {
+			// A hash is only stored here if it is one this build would have written at the cost it
+			// asks for, which is what stops a client replacing its record with something else.
+			if(pw_needs_rehash(parsed.rest, ARGON2_MEMORY_KIB, ARGON2_ITERATIONS, ARGON2_PARALLELISM)) return;
+			accounts.replace_hash(state.name, parsed.rest);
+			return;
+		}
 	}
 
 	// A player who sends faster than a person can type is flooding, so their message is dropped and
@@ -323,6 +362,12 @@ class chat_server {
 
 	void send_plain(peer_state@ state, const string&in line) {
 		net.send(state.peer, line, CHANNEL_SYSTEM, true);
+	}
+
+	// One sealed line on any channel, for the messages that are not chat, system text or a cue.
+	void send_line(peer_state@ state, uint channel, const string&in line) {
+		if(!state.authenticated) return;
+		net.send(state.peer, packet_seal(state.session_key, line), channel, true);
 	}
 
 	void send_system(peer_state@ state, const string&in text) {
@@ -418,3 +463,4 @@ string readable_duration(uint64 milliseconds) {
 	}
 	return parts;
 }
+

@@ -123,3 +123,4 @@ uint text_to_uint(const string&in text) {
 	}
 	return value;
 }
+

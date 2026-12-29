@@ -159,3 +159,4 @@ class buffer_set {
 		say(buffer.name + (buffer.muted ? " muted" : " unmuted"));
 	}
 }
+

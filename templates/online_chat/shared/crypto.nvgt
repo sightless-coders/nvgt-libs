@@ -1,19 +1,19 @@
 /* crypto.nvgt - the security pieces of the online chat template.
  *
- * NVGT has the primitives but no password hashing and no authenticated encryption, so this file
- * builds the two standard constructions out of what the engine already provides:
+ * NVGT has the primitives but no authenticated encryption, so this file builds the one standard
+ * construction the template needs out of what the engine already provides:
  *
- *   - HMAC-SHA256 (RFC 2104) and PBKDF2-HMAC-SHA256 (RFC 8018), on top of string_hash_sha256().
- *     They are implemented to the letter of those documents and checked against their published
- *     test vectors in tests/online_chat_selftest.nvgt.
+ *   - HMAC-SHA256 (RFC 2104), on top of string_hash_sha256(). It is implemented to the letter of
+ *     that document and checked against the published test vectors in tests/online_chat_selftest.nvgt.
+ *     Passwords do not come through here: they go through the engine's Argon2id, in password.nvgt.
  *   - Encrypt then MAC: string_aes_encrypt() gives AES-256-CBC but no integrity check and an
  *     initialization vector derived only from the key, so this file puts a random 16 byte value in
  *     front of every message (which is what makes two identical messages encrypt differently) and
  *     an HMAC tag over the ciphertext in front of that.
  *
- * The engine has no PBKDF2, no HMAC and no AEAD; this is the smallest correct thing that can be
- * built from string_hash_sha256, string_aes_encrypt, string_aes_decrypt and random_bytes, and it is
- * standard rather than invented. What it does not give you is in the README.
+ * The engine has no HMAC and no AEAD; this is the smallest correct thing that can be built from
+ * string_hash_sha256, string_aes_encrypt, string_aes_decrypt and random_bytes, and it is standard
+ * rather than invented. What it does not give you is in the README.
  */
 
 const uint HMAC_BLOCK_SIZE = 64;
@@ -33,17 +33,6 @@ string bytes_xor(const string&in a, const string&in b) {
 	return result;
 }
 
-// A 32 bit number as four bytes, most significant first, which is how PBKDF2 numbers its blocks.
-string int_to_bytes_be(uint value) {
-	string result;
-	result.resize(4);
-	result[0] = ascii_to_character(uint8((value >> 24) & 0xFF));
-	result[1] = ascii_to_character(uint8((value >> 16) & 0xFF));
-	result[2] = ascii_to_character(uint8((value >> 8) & 0xFF));
-	result[3] = ascii_to_character(uint8(value & 0xFF));
-	return result;
-}
-
 // Compares two strings without stopping at the first different byte, so the time taken says
 // nothing about how much of a tag or a proof was right.
 bool constant_time_equal(const string&in a, const string&in b) {
@@ -57,9 +46,8 @@ bool constant_time_equal(const string&in a, const string&in b) {
 /* HMAC-SHA256, RFC 2104.
  *
  * The key is stretched to one 64 byte block and both pads are made once in the constructor, so a
- * caller that hashes many messages with the same key (PBKDF2 does thousands) pays for the setup
- * once. inner() and finish() are the two halves of the construction, exposed because PBKDF2 needs
- * to do the outer hash itself on the first round.
+ * caller that hashes many messages with the same key pays for the setup once. inner() and finish()
+ * are the two halves of the construction, exposed because that is how HMAC is defined.
  */
 class hmac_sha256 {
 	private string inner_pad;
@@ -97,31 +85,6 @@ string hmac_sha256_digest(const string&in key, const string&in message) {
 	return mac.digest(message);
 }
 
-/* PBKDF2-HMAC-SHA256, RFC 8018 section 5.2.
- *
- * password is the user's password, salt is the account's random salt, iterations is the work
- * factor, key_length is how many bytes to produce. The result is the value both sides work from:
- * the server stores two keys derived from it and the client never sends it.
- */
-string pbkdf2_sha256(const string&in password, const string&in salt, uint iterations, uint key_length = HASH_SIZE) {
-	if(iterations < 1) iterations = 1;
-	if(key_length < 1) key_length = HASH_SIZE;
-	hmac_sha256 mac(password);
-	string result;
-	uint block_count = (key_length + HASH_SIZE - 1) / HASH_SIZE;
-	for(uint block = 1; block <= block_count; block++) {
-		string u = mac.finish(mac.inner(salt + int_to_bytes_be(block)));
-		string accumulated = u;
-		for(uint i = 1; i < iterations; i++) {
-			u = mac.finish(mac.inner(u));
-			accumulated = bytes_xor(accumulated, u);
-		}
-		result += accumulated;
-	}
-	result.resize(key_length);
-	return result;
-}
-
 /* One encrypted packet: a 16 byte tag, then the ciphertext.
  *
  * The plaintext handed to AES starts with a random 16 byte value, because string_aes_encrypt
@@ -149,3 +112,4 @@ string packet_open(const string&in key, const string&in packet) {
 	if(plaintext.length() < 16) return "";
 	return plaintext.substr(16);
 }
+

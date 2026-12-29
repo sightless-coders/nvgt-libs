@@ -3,16 +3,32 @@
  * Every expected value here is published, not computed by this code:
  *   - SHA-256 of "abc", FIPS 180-4.
  *   - HMAC-SHA256 test cases 1, 2 and 3 from RFC 4231.
- *   - PBKDF2-HMAC-SHA256 vectors with iteration counts 1, 2 and 4096, and a 40 byte key, from the
- *     set published with RFC 7914 and used by every PBKDF2 test suite.
+ *   - Base64 from RFC 4648 section 10.
+ *   - The PHC string shape from the Argon2 reference, which is what the engine writes.
+ *
+ * Argon2id itself is not checked against a published vector here: the tag depends on the engine's
+ * implementation of RFC 9106, and that is covered by the engine's own case suite and CI. What this
+ * checks is that the template uses it correctly: that a hash verifies with the right password and
+ * not with a wrong one, that derive() is deterministic and changes with the salt and the cost, that
+ * the PHC string the engine writes is read back into exactly the parts it was made from, and that the
+ * whole login exchange works from a stored hash and nothing else.
+ *
+ * The cost used for the login tests is deliberately tiny (64 KiB, one pass), so the suite runs in a
+ * second. The engine's real defaults are exercised once, in test_password_defaults().
  *
  * Run it with: nvgt tests/online_chat_selftest.nvgt
  * It prints one line per check and exits with 1 if anything failed.
  */
 
+#include "../config.nvgt"
 #include "../shared/crypto.nvgt"
+#include "../shared/password.nvgt"
 #include "../shared/wire.nvgt"
 #include "../shared/auth.nvgt"
+
+const uint TEST_MEMORY_KIB = 64;
+const uint TEST_ITERATIONS = 1;
+const uint TEST_PARALLELISM = 1;
 
 int checks = 0;
 int failures = 0;
@@ -57,12 +73,77 @@ void test_hash_and_hmac() {
 	check("RFC 4231 case 3", hex_of(hmac_sha256_digest(key3, "Test Using Larger Than Block-Size Key - Hash Key First")), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
 }
 
-void test_pbkdf2() {
-	check("PBKDF2 c=1", hex_of(pbkdf2_sha256("password", "salt", 1, 32)), "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
-	check("PBKDF2 c=2", hex_of(pbkdf2_sha256("password", "salt", 2, 32)), "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43");
-	check("PBKDF2 c=4096", hex_of(pbkdf2_sha256("password", "salt", 4096, 32)), "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a");
-	// A 40 byte key needs two blocks, so this covers the block numbering.
-	check("PBKDF2 40 bytes", hex_of(pbkdf2_sha256("passwordPASSWORDpassword", "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096, 40)), "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9");
+void test_base64() {
+	// RFC 4648 section 10.
+	check("base64 of empty", base64_encode(""), "");
+	check("base64 of f", base64_encode("f"), "Zg");
+	check("base64 of fo", base64_encode("fo"), "Zm8");
+	check("base64 of foo", base64_encode("foo"), "Zm9v");
+	check("base64 of foob", base64_encode("foob"), "Zm9vYg");
+	check("base64 of fooba", base64_encode("fooba"), "Zm9vYmE");
+	check("base64 of foobar", base64_encode("foobar"), "Zm9vYmFy");
+	check("base64 round trip", base64_decode(base64_encode("the quick brown fox")), "the quick brown fox");
+
+	// A string copied by hand tends to grow its padding back, so decoding accepts it either way.
+	check("padded base64 decodes", base64_decode("Zm9vYg=="), "foob");
+	check_true("a character outside the alphabet is refused", base64_decode("Zm9v!").is_empty());
+	check_true("a length that cannot be whole bytes is refused", base64_decode("Zm9vY").is_empty());
+
+	// Every byte value has to survive, because a salt and a tag are arbitrary bytes.
+	string all_bytes;
+	all_bytes.resize(256);
+	for(uint i = 0; i < 256; i++) all_bytes[i] = ascii_to_character(uint8(i));
+	check_true("all 256 byte values survive base64", constant_time_equal(base64_decode(base64_encode(all_bytes)), all_bytes));
+}
+
+void test_password_defaults() {
+	// One hash at the engine's own defaults, which is what an account created by this template gets.
+	string hash = pw_hash("correct horse battery staple", ARGON2_MEMORY_KIB, ARGON2_ITERATIONS, ARGON2_PARALLELISM);
+	check_true("the engine writes a PHC string", hash.substr(0, 10) == "$argon2id$");
+	check_true("the right password verifies against it", pw_verify("correct horse battery staple", hash));
+	check_true("a wrong password does not", !pw_verify("correct horse battery stapl", hash));
+	phc_hash@ parsed = phc_parse(hash);
+	check_true("the stored hash parses", parsed !is null);
+	if(parsed !is null) {
+		check("the parsed memory cost is the one configured", "" + parsed.memory_kib, "" + ARGON2_MEMORY_KIB);
+		check("the parsed iteration count is the one configured", "" + parsed.iterations, "" + ARGON2_ITERATIONS);
+		check_true("the parsed salt is 16 bytes", parsed.salt.length() == PHC_SALT_BYTES);
+		check_true("the parsed tag is 32 bytes", parsed.tag.length() == PHC_TAG_BYTES);
+	}
+	check_true("a hash at the current cost does not need a rehash", !pw_needs_rehash(hash, ARGON2_MEMORY_KIB, ARGON2_ITERATIONS, ARGON2_PARALLELISM));
+}
+
+void test_password_derive() {
+	string salt = random_bytes(PHC_SALT_BYTES);
+	string tag = pw_derive("password", salt, TEST_MEMORY_KIB, TEST_ITERATIONS, TEST_PARALLELISM);
+	check_true("derive returns 32 bytes", tag.length() == PHC_TAG_BYTES);
+	check_true("derive is deterministic", constant_time_equal(pw_derive("password", salt, TEST_MEMORY_KIB, TEST_ITERATIONS, TEST_PARALLELISM), tag));
+	check_true("a different password gives a different tag", !constant_time_equal(pw_derive("Password", salt, TEST_MEMORY_KIB, TEST_ITERATIONS, TEST_PARALLELISM), tag));
+	check_true("a different salt gives a different tag", !constant_time_equal(pw_derive("password", random_bytes(PHC_SALT_BYTES), TEST_MEMORY_KIB, TEST_ITERATIONS, TEST_PARALLELISM), tag));
+	check_true("a different cost gives a different tag", !constant_time_equal(pw_derive("password", salt, TEST_MEMORY_KIB * 2, TEST_ITERATIONS, TEST_PARALLELISM), tag));
+	check_true("a salt that is too short is refused", pw_derive("password", "short", TEST_MEMORY_KIB, TEST_ITERATIONS, TEST_PARALLELISM).is_empty());
+}
+
+void test_phc_parsing() {
+	string salt = random_bytes(PHC_SALT_BYTES);
+	string tag = random_bytes(PHC_TAG_BYTES);
+	string built = phc_build(salt, TEST_MEMORY_KIB, TEST_ITERATIONS, TEST_PARALLELISM, tag);
+	phc_hash@ parsed = phc_parse(built);
+	check_true("a built hash parses", parsed !is null);
+	if(parsed !is null) {
+		check_true("the salt comes back", constant_time_equal(parsed.salt, salt));
+		check_true("the tag comes back", constant_time_equal(parsed.tag, tag));
+		check("the memory cost comes back", "" + parsed.memory_kib, "" + TEST_MEMORY_KIB);
+		check("the iterations come back", "" + parsed.iterations, "" + TEST_ITERATIONS);
+	}
+	check_true("an empty string is not a hash", phc_parse("") is null);
+	check_true("a plain hash is not a hash", phc_parse("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") is null);
+	check_true("another argon variant is refused", phc_parse("$argon2i$v=19$m=" + TEST_MEMORY_KIB + ",t=" + TEST_ITERATIONS + ",p=" + TEST_PARALLELISM + "$" + base64_encode(salt) + "$" + base64_encode(tag)) is null);
+	check_true("a missing cost is refused", phc_parse("$argon2id$v=19$$" + base64_encode(salt) + "$" + base64_encode(tag)) is null);
+	check_true("a memory cost that is too small for the lanes is refused", phc_parse(phc_build(salt, 4, 1, 4, tag)) is null);
+	check_true("a tag of the wrong size is refused", phc_parse(phc_build(salt, TEST_MEMORY_KIB, TEST_ITERATIONS, TEST_PARALLELISM, "short")) is null);
+	check_true("a hash at a lower cost needs a rehash", pw_needs_rehash(built, TEST_MEMORY_KIB * 2, TEST_ITERATIONS, TEST_PARALLELISM));
+	check_true("an unreadable hash needs a rehash", pw_needs_rehash("not a hash at all", TEST_MEMORY_KIB, TEST_ITERATIONS, TEST_PARALLELISM));
 }
 
 void test_packets() {
@@ -84,23 +165,27 @@ void test_packets() {
 	check_true("an empty packet is rejected", packet_open(key, "").is_empty());
 }
 
-void test_auth_known_account() {
-	// The server side starts from an account that already exists: it made this salt and stored the
-	// two keys when the account was created.
-	string salt = random_bytes(16);
-	string nonce = random_bytes(24);
-	string password = "correct horse battery staple";
-
-	// First create the account so the server has something to check against.
+// Creates an account the way the server and client do it together, and hands back the hash the
+// server would have stored.
+string make_account(const string&in name, const string&in password) {
 	auth_server setup;
-	setup.begin_new("soham", salt, 2048, nonce);
+	string salt = random_bytes(PHC_SALT_BYTES);
+	string nonce = random_bytes(24);
+	setup.begin_new(name, salt, TEST_MEMORY_KIB, TEST_ITERATIONS, TEST_PARALLELISM, nonce);
 	auth_client creator;
-	creator.begin("soham", password);
+	creator.begin(name, password);
 	creator.answer(setup.challenge_message());
-	setup.verify(creator.registration_hex());
+	if(!setup.verify(creator.registration_phc())) return "";
+	return setup.created_phc;
+}
+
+void test_auth_known_account() {
+	string password = "correct horse battery staple";
+	string stored = make_account("soham", password);
+	check_true("an account is created and stored", stored.substr(0, 10) == "$argon2id$");
 
 	auth_server server_side;
-	server_side.begin_known("soham", salt, 2048, nonce, setup.stored_key_hex(), setup.server_key_hex());
+	check_true("the server reads the stored hash", server_side.begin_known("soham", stored, random_bytes(24)));
 
 	auth_client client_side;
 	client_side.begin("soham", password);
@@ -112,44 +197,27 @@ void test_auth_known_account() {
 }
 
 void test_auth_new_account() {
-	string salt = random_bytes(16);
-	string nonce = random_bytes(24);
 	string password = "another password";
-
-	auth_server server_side;
-	server_side.begin_new("newbie", salt, 2048, nonce);
-
-	auth_client client_side;
-	client_side.begin("newbie", password);
-	check_true("client accepts a new account challenge", client_side.answer(server_side.challenge_message()));
-	check_true("server stores the new account", server_side.verify(client_side.registration_hex()));
-	check_true("client accepts the server signature for a new account", client_side.confirm(server_side.welcome_message()));
-	check_true("a new account ends up with the same session key on both sides", constant_time_equal(client_side.session_key(), server_side.session_key()));
+	string stored = make_account("newbie", password);
+	check_true("a new account produced a hash to store", stored.substr(0, 10) == "$argon2id$");
 
 	// The stored account must then be usable by a later, ordinary login.
-	string stored_key = server_side.stored_key_hex();
-	string server_key = server_side.server_key_hex();
 	auth_server later;
-	later.begin_known("newbie", salt, 2048, random_bytes(24), stored_key, server_key);
+	check_true("a stored account accepts a later login", later.begin_known("newbie", stored, random_bytes(24)));
 	auth_client again;
 	again.begin("newbie", password);
-	check_true("a stored account accepts a later login", again.answer(later.challenge_message()));
+	check_true("the later login answers the challenge", again.answer(later.challenge_message()));
 	check_true("the later login verifies", later.verify(again.proof_hex()));
 	check_true("the later login shares a session key", constant_time_equal(again.session_key(), later.session_key()));
+	check_true("the client trusts the server on a later login", again.confirm(later.welcome_message()));
 }
 
 void test_auth_rejects() {
-	string salt = random_bytes(16);
-	string nonce = random_bytes(24);
-	auth_server setup;
-	setup.begin_new("soham", salt, 1024, nonce);
-	auth_client creator;
-	creator.begin("soham", "correct horse battery staple");
-	creator.answer(setup.challenge_message());
-	setup.verify(creator.registration_hex());
+	string password = "correct horse battery staple";
+	string stored = make_account("soham", password);
 
 	auth_server server_side;
-	server_side.begin_known("soham", salt, 1024, nonce, setup.stored_key_hex(), setup.server_key_hex());
+	server_side.begin_known("soham", stored, random_bytes(24));
 	string challenge = server_side.challenge_message();
 
 	auth_client wrong;
@@ -158,16 +226,43 @@ void test_auth_rejects() {
 	check_true("a wrong password is refused", !server_side.verify(wrong.proof_hex()));
 
 	auth_client right;
-	right.begin("soham", "correct horse battery staple");
+	right.begin("soham", password);
 	right.answer(challenge);
 	check_true("the right password is accepted", server_side.verify(right.proof_hex()));
 
 	// A client that answers the challenge for a different name must fail, so a proof cannot be
 	// replayed against another account.
 	auth_client other_name;
-	other_name.begin("someone else", "correct horse battery staple");
+	other_name.begin("someone else", password);
 	other_name.answer(challenge);
 	check_true("a proof for another name is refused", !server_side.verify(other_name.proof_hex()));
+
+	// A hash that cannot be read must not produce a usable challenge.
+	auth_server broken;
+	check_true("a broken stored hash is refused", !broken.begin_known("soham", "not a hash", random_bytes(24)));
+}
+
+void test_rehash_upgrade() {
+	// An account made when the server was cheaper than it is now.
+	string password = "an old password";
+	string old_hash = make_account("old-timer", password);
+	check_true("the old hash was made at the cheap cost", !pw_needs_rehash(old_hash, TEST_MEMORY_KIB, TEST_ITERATIONS, TEST_PARALLELISM));
+	check_true("the old hash needs a rehash at the new cost", pw_needs_rehash(old_hash, TEST_MEMORY_KIB * 2, TEST_ITERATIONS, TEST_PARALLELISM));
+
+	// What the client does when the server asks: hash again at the cost it named.
+	auth_client owner;
+	owner.begin("old-timer", password);
+	string fresh = owner.rehash_phc(TEST_MEMORY_KIB * 2, TEST_ITERATIONS, TEST_PARALLELISM);
+	check_true("the fresh hash is at the new cost", !pw_needs_rehash(fresh, TEST_MEMORY_KIB * 2, TEST_ITERATIONS, TEST_PARALLELISM));
+	check_true("the fresh hash still verifies the same password", pw_verify(password, fresh));
+
+	// And the account still logs in afterwards, from the new hash.
+	auth_server server_side;
+	check_true("the rehashed account logs in", server_side.begin_known("old-timer", fresh, random_bytes(24)));
+	auth_client client_side;
+	client_side.begin("old-timer", password);
+	check_true("the client answers after a rehash", client_side.answer(server_side.challenge_message()));
+	check_true("the proof is accepted after a rehash", server_side.verify(client_side.proof_hex()));
 }
 
 void test_wire() {
@@ -189,13 +284,18 @@ void test_wire() {
 
 void main() {
 	test_hash_and_hmac();
-	test_pbkdf2();
+	test_base64();
+	test_password_defaults();
+	test_password_derive();
+	test_phc_parsing();
 	test_packets();
 	test_auth_known_account();
 	test_auth_new_account();
 	test_auth_rejects();
+	test_rehash_upgrade();
 	test_wire();
 	print("" + "\n");
 	print(checks + " checks, " + failures + " failed" + "\n");
 	exit(failures == 0 ? 0 : 1);
 }
+

@@ -6,7 +6,7 @@
  * file in the same folder and drop the path.
  */
 
-#include "../../../include/dynamic_menu_pro.nvgt"
+#include "../include/dynamic_menu_pro.nvgt"
 #include "../config.nvgt"
 #include "../shared/speech.nvgt"
 #include "sounds.nvgt"
@@ -35,3 +35,4 @@ void start_menu_music() {
 	menu.add_music(SOUND_MUSIC);
 	menu.play_music();
 }
+

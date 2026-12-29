@@ -169,3 +169,4 @@ void main() {
 	print(checks + " checks, " + failures + " failed" + "\n");
 	exit(failures == 0 ? 0 : 1);
 }
+

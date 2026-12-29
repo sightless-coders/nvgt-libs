@@ -124,7 +124,7 @@ class chat_client {
 				state = CLIENT_FAILED;
 				return;
 			}
-			if(auth.creating) send_plain(make_wire("create", auth.registration_hex()));
+			if(auth.creating) send_plain(make_wire("create", auth.registration_phc()));
 			else send_plain(make_wire("proof", auth.proof_hex()));
 			return;
 		}
@@ -146,6 +146,16 @@ class chat_client {
 
 	private void handle_packet(const string&in plaintext) {
 		wire_message@ parsed = parse_wire(plaintext);
+		// The server keeps the cost of the stored hash up to date. This happens once, silently, the
+		// first time a player logs in after the server raised it, and nothing the player sees changes.
+		if(parsed.command == "rehash") {
+			string[] wanted = split_words(parsed.rest);
+			if(wanted.length() >= 3) {
+				string fresh = auth.rehash_phc(text_to_uint(wanted[0]), text_to_uint(wanted[1]), text_to_uint(wanted[2]));
+				if(!fresh.is_empty()) send_sealed(CHANNEL_SYSTEM, make_wire("rehash", fresh));
+			}
+			return;
+		}
 		if(parsed.command == "chat") chat_lines.insert_last(parsed.rest);
 		else if(parsed.command == "system") system_lines.insert_last(parsed.rest);
 		else if(parsed.command == "cue") cues.insert_last(parsed.rest);
@@ -224,3 +234,4 @@ class chat_client {
 		return taken;
 	}
 }
+

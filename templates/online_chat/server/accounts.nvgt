@@ -1,26 +1,27 @@
 /* accounts.nvgt - the server's accounts file.
  *
- * One account per line, five fields separated by a bar:
+ * One account per line, two fields separated by a bar:
  *
- *   name|salt|iterations|stored key|server key
+ *   name|$argon2id$v=19$m=19456,t=2,p=1$<salt>$<tag>
  *
- * The salt and both keys are hex. There is no password here and no value that can be replayed as a
- * login: the two keys are what SCRAM needs the server to keep, and a copy of this file lets someone
- * pretend to be the server to that player, but not to log in as them. That is still a file to keep
- * out of other people's hands, and the README says so.
+ * The second field is the whole hash the client sent when the account was made, and it is the only
+ * thing kept about the password: no password, no derived key, nothing that can be replayed as a
+ * login. A copy of this file lets someone pretend to be the server to that player, but not log in as
+ * them, and the README says so.
  *
- * The file is rewritten whole whenever an account is added. That is fine for the handful of
- * accounts a chat server like this has; a game with thousands wants a real database.
+ * The salt and the cost the account was made with live inside that string, so raising the cost later
+ * leaves old accounts working and upgrades them the next time their owner logs in.
+ *
+ * The file is rewritten whole whenever an account is added or rehashed. That is fine for the handful
+ * of accounts a chat server like this has; a game with thousands wants a real database.
  */
 
 #include "../shared/wire.nvgt"
+#include "../shared/password.nvgt"
 
 class account {
 	string name;
-	string salt_hex;
-	uint iterations;
-	string stored_key_hex;
-	string server_key_hex;
+	string phc;
 }
 
 class account_store {
@@ -45,13 +46,10 @@ class account_store {
 			string line = lines[i].trim_whitespace();
 			if(line.is_empty() || line.substr(0, 1) == "#") continue;
 			string[] fields = split_bars(line);
-			if(fields.length() < 5) continue;
+			if(fields.length() < 2) continue;
 			account entry;
 			entry.name = fields[0];
-			entry.salt_hex = fields[1];
-			entry.iterations = text_to_uint(fields[2]);
-			entry.stored_key_hex = fields[3];
-			entry.server_key_hex = fields[4];
+			entry.phc = fields[1];
 			accounts.insert_last(entry);
 		}
 		return true;
@@ -63,11 +61,9 @@ class account_store {
 			last_error = "could not write " + filename;
 			return false;
 		}
-		string contents = "# name|salt|iterations|stored key|server key\r\n";
-		for(uint i = 0; i < accounts.length(); i++) {
-			contents += accounts[i].name + "|" + accounts[i].salt_hex + "|" + accounts[i].iterations + "|";
-			contents += accounts[i].stored_key_hex + "|" + accounts[i].server_key_hex + "\r\n";
-		}
+		string contents = "# name|password hash\r\n";
+		for(uint i = 0; i < accounts.length(); i++)
+			contents += accounts[i].name + "|" + accounts[i].phc + "\r\n";
 		handle.write(contents);
 		handle.close();
 		return true;
@@ -80,18 +76,23 @@ class account_store {
 		return null;
 	}
 
-	account@ create(const string&in name, const string&in salt_hex, uint iterations, const string&in stored_key_hex, const string&in server_key_hex) {
+	account@ create(const string&in name, const string&in phc) {
 		account@ existing = find(name);
 		if(existing !is null) return existing;
 		account entry;
 		entry.name = name;
-		entry.salt_hex = salt_hex;
-		entry.iterations = iterations;
-		entry.stored_key_hex = stored_key_hex;
-		entry.server_key_hex = server_key_hex;
+		entry.phc = phc;
 		accounts.insert_last(entry);
 		save();
 		return entry;
+	}
+
+	// Replaces the hash of an account that is already there, which is what a rehash is.
+	bool replace_hash(const string&in name, const string&in phc) {
+		account@ existing = find(name);
+		if(existing is null) return false;
+		existing.phc = phc;
+		return save();
 	}
 
 	int count() {
@@ -132,3 +133,4 @@ string[] split_bars(const string&in text) {
 	fields.insert_last(current);
 	return fields;
 }
+

@@ -183,3 +183,4 @@ bool control_down() {
 bool shift_down() {
 	return key_down(KEY_LSHIFT) || key_down(KEY_RSHIFT);
 }
+

@@ -10,33 +10,46 @@
  *     as with any scheme that has no certificate, and is written down in the README);
  *   - the client can tell a real server from an impostor that does not know the password.
  *
- * The two sides work like this:
+ * The value both sides work from is the Argon2id tag: the 32 bytes password_derive() returns for the
+ * account's salt and cost. Everything after that is SCRAM as published, ClientKey, ServerKey,
+ * StoredKey and the proofs, unchanged. The difference from a hand rolled scheme is where those 32
+ * bytes come from: a memory hard function the attacker has to pay for, not a fast hash.
  *
  *   client                                    server
- *   hello name                                looks the name up
- *              challenge salt iterations nonce
+ *   hello name                                looks the name up in the accounts file
+ *              challenge salt m t p nonce    the salt and cost read out of the stored hash
+ *   tag = password_derive(password, salt, m, t, p)
  *   proof = ClientKey xor HMAC(StoredKey, AuthMessage)
  *              proof
- *                                             checks that hash(ClientKey) is the StoredKey it has
+ *                                             checks hash(ClientKey) is the StoredKey from the tag
  *              welcome HMAC(ServerKey, AuthMessage)
  *   checks it
  *
- * For a name that does not exist yet the server sends "new" instead of "challenge" and the client
- * registers by sending the two keys to store; there is nothing to prove yet, because the account is
- * being created by this very login. From then on the account behaves like any other.
+ * For a name that does not exist yet the server sends "new" with a salt it invents, and the client
+ * registers by sending the hash to store, made with password_hash() at the cost the server named.
+ * There is nothing to prove yet, because the account is being created by this very login. From then
+ * on the account behaves like any other, and the hash the client sent is the only thing kept.
+ *
+ * A hash made with a cheaper cost than the server now wants is upgraded the next time its owner logs
+ * in: after the welcome the server asks for a fresh hash at its current cost and replaces the record.
+ * That works here because the client still has the password at that moment; a server that only kept
+ * hashes could not rehash on its own.
  *
  * Both sides end up with the same 32 byte session key, which is what packet_seal() uses.
  */
 
 #include "crypto.nvgt"
+#include "password.nvgt"
 #include "wire.nvgt"
 
 const string AUTH_CLIENT_KEY_LABEL = "Client Key";
 const string AUTH_SERVER_KEY_LABEL = "Server Key";
 const string AUTH_SESSION_LABEL = "Session Key";
 
-string auth_message_for(const string&in name, const string&in nonce_hex, const string&in salt_hex, uint iterations) {
-	return name + "|" + nonce_hex + "|" + salt_hex + "|" + iterations;
+// The message both sides sign. It names the salt and the whole cost, so a server cannot be talked
+// into accepting a proof made for a different cost than the one it sent.
+string auth_message_for(const string&in name, const string&in nonce_hex, const string&in salt_hex, uint memory_kib, uint iterations, uint parallelism) {
+	return name + "|" + nonce_hex + "|" + salt_hex + "|" + memory_kib + "|" + iterations + "|" + parallelism;
 }
 
 class auth_client {
@@ -44,7 +57,9 @@ class auth_client {
 	string password;
 	string salt_hex;
 	string nonce_hex;
+	uint memory_kib;
 	uint iterations;
+	uint parallelism;
 	bool creating;
 	string auth_message;
 	string stored_key;
@@ -57,7 +72,9 @@ class auth_client {
 		password = player_password;
 		salt_hex = "";
 		nonce_hex = "";
+		memory_kib = 0;
 		iterations = 0;
+		parallelism = 0;
 		creating = false;
 		auth_message = "";
 		stored_key = "";
@@ -71,18 +88,22 @@ class auth_client {
 		wire_message@ message = parse_wire(challenge);
 		if(message.command != "challenge" && message.command != "new") return false;
 		string[] parts = split_words(message.rest);
-		if(parts.length() < 3) return false;
+		if(parts.length() < 5) return false;
 		creating = (message.command == "new");
 		salt_hex = parts[0];
-		iterations = text_to_uint(parts[1]);
-		nonce_hex = parts[2];
-		if(iterations < 1 || salt_hex.is_empty() || nonce_hex.is_empty()) return false;
+		memory_kib = text_to_uint(parts[1]);
+		iterations = text_to_uint(parts[2]);
+		parallelism = text_to_uint(parts[3]);
+		nonce_hex = parts[4];
+		if(memory_kib < 8 || iterations < 1 || parallelism < 1 || nonce_hex.is_empty()) return false;
+		if(salt_hex.is_empty()) return false;
 
-		string salted_password = pbkdf2_sha256(password, hex_to_string(salt_hex), iterations, HASH_SIZE);
-		string client_key = hmac_sha256_digest(salted_password, AUTH_CLIENT_KEY_LABEL);
+		string tag = pw_derive(password, hex_to_string(salt_hex), memory_kib, iterations, parallelism);
+		if(tag.length() != PHC_TAG_BYTES) return false;
+		string client_key = hmac_sha256_digest(tag, AUTH_CLIENT_KEY_LABEL);
 		stored_key = string_hash_sha256(client_key, true);
-		server_key = hmac_sha256_digest(salted_password, AUTH_SERVER_KEY_LABEL);
-		auth_message = auth_message_for(name, nonce_hex, salt_hex, iterations);
+		server_key = hmac_sha256_digest(tag, AUTH_SERVER_KEY_LABEL);
+		auth_message = auth_message_for(name, nonce_hex, salt_hex, memory_kib, iterations, parallelism);
 		string client_signature = hmac_sha256_digest(stored_key, auth_message);
 		proof = bytes_xor(client_key, client_signature);
 		session = hmac_sha256_digest(server_key, AUTH_SESSION_LABEL + "|" + nonce_hex);
@@ -93,9 +114,16 @@ class auth_client {
 		return string_to_hex(proof);
 	}
 
-	// Only for a name the server said was new: the two keys it should store.
-	string registration_hex() {
-		return string_to_hex(stored_key) + " " + string_to_hex(server_key);
+	// Only for a name the server said was new: the hash the server should store. This is the one
+	// thing that travels during registration, and it is exactly what the accounts file will hold, so
+	// an eavesdropper on that one packet gains what the file would have given them and no more.
+	string registration_phc() {
+		return pw_hash(password, memory_kib, iterations, parallelism);
+	}
+
+	// The hash to store when the server says the old one was made with a cost it has since raised.
+	string rehash_phc(uint memory_kib_wanted, uint iterations_wanted, uint parallelism_wanted) {
+		return pw_hash(password, memory_kib_wanted, iterations_wanted, parallelism_wanted);
 	}
 
 	// Checks the server's "welcome ..." line. False means the other end does not know this password,
@@ -116,58 +144,75 @@ class auth_server {
 	string name;
 	string salt_hex;
 	string nonce_hex;
+	uint memory_kib;
 	uint iterations;
+	uint parallelism;
 	bool creating;
 	string auth_message;
 	string stored_key;
 	string server_key;
 	string session;
+	string created_phc;
 	bool proved;
 
-	// A name that is not in the accounts file yet.
-	void begin_new(const string&in player_name, const string&in salt, uint work, const string&in nonce) {
-		start(player_name, salt, work, nonce);
+	// A name that is not in the accounts file yet. The salt is the server's to invent, and the cost
+	// is the server's to name, because there is no stored hash to read one out of.
+	bool begin_new(const string&in player_name, const string&in salt, uint memory_wanted, uint iterations_wanted, uint parallelism_wanted, const string&in nonce) {
 		creating = true;
+		created_phc = "";
 		stored_key = "";
 		server_key = "";
+		if(salt.length() < 8) return false;
+		start(player_name, salt, memory_wanted, iterations_wanted, parallelism_wanted, nonce);
+		return true;
 	}
 
-	// A name that already has an account, with the two keys kept in the accounts file.
-	void begin_known(const string&in player_name, const string&in salt, uint work, const string&in nonce, const string&in stored_key_hex, const string&in server_key_hex) {
-		start(player_name, salt, work, nonce);
+	// A name that already has an account. Everything the challenge names comes out of the stored
+	// hash, which is why raising the cost does not lock anyone out.
+	bool begin_known(const string&in player_name, const string&in encoded_hash, const string&in nonce) {
 		creating = false;
-		stored_key = hex_to_string(stored_key_hex);
-		server_key = hex_to_string(server_key_hex);
+		created_phc = "";
+		phc_hash@ parsed = phc_parse(encoded_hash);
+		if(parsed is null) return false;
+		start(player_name, parsed.salt, parsed.memory_kib, parsed.iterations, parsed.parallelism, nonce);
+		// The tag is the value both ends work from, so the server can rebuild its two keys from it.
+		string tag = parsed.tag;
+		string client_key = hmac_sha256_digest(tag, AUTH_CLIENT_KEY_LABEL);
+		stored_key = string_hash_sha256(client_key, true);
+		server_key = hmac_sha256_digest(tag, AUTH_SERVER_KEY_LABEL);
+		return true;
 	}
 
-	private void start(const string&in player_name, const string&in salt, uint work, const string&in nonce) {
+	private void start(const string&in player_name, const string&in salt, uint memory_wanted, uint iterations_wanted, uint parallelism_wanted, const string&in nonce) {
 		name = player_name;
 		salt_hex = string_to_hex(salt);
 		nonce_hex = string_to_hex(nonce);
-		iterations = work;
-		creating = false;
-		auth_message = auth_message_for(name, nonce_hex, salt_hex, iterations);
+		memory_kib = memory_wanted;
+		iterations = iterations_wanted;
+		parallelism = parallelism_wanted;
+		auth_message = auth_message_for(name, nonce_hex, salt_hex, memory_kib, iterations, parallelism);
 		session = "";
 		proved = false;
 	}
 
 	string challenge_message() {
-		string words = salt_hex + " " + iterations + " " + nonce_hex;
+		string words = salt_hex + " " + memory_kib + " " + iterations + " " + parallelism + " " + nonce_hex;
 		return make_wire(creating ? "new" : "challenge", words);
 	}
 
-	// Checks what the client sent: a proof for an existing account, or the two keys to store for a
-	// new one.
+	// Checks what the client sent: a proof for an existing account, or the hash to store for a new
+	// one. For a new account the hash carries its own salt, which is not the one this challenge
+	// named; that is correct, because the stored hash is only used by the next login.
 	bool verify(const string&in payload) {
 		proved = false;
 		if(creating) {
-			string[] parts = split_words(payload);
-			if(parts.length() < 2) return false;
-			string new_stored = hex_to_string(parts[0]);
-			string new_server = hex_to_string(parts[1]);
-			if(new_stored.length() != HASH_SIZE || new_server.length() != HASH_SIZE) return false;
-			stored_key = new_stored;
-			server_key = new_server;
+			phc_hash@ parsed = phc_parse(payload);
+			if(parsed is null) return false;
+			string tag = parsed.tag;
+			string client_key = hmac_sha256_digest(tag, AUTH_CLIENT_KEY_LABEL);
+			stored_key = string_hash_sha256(client_key, true);
+			server_key = hmac_sha256_digest(tag, AUTH_SERVER_KEY_LABEL);
+			created_phc = payload;
 		} else {
 			string proof = hex_to_string(payload);
 			if(proof.length() != HASH_SIZE) return false;
@@ -184,15 +229,8 @@ class auth_server {
 		return make_wire("welcome", string_to_hex(hmac_sha256_digest(server_key, auth_message)));
 	}
 
-	string stored_key_hex() {
-		return string_to_hex(stored_key);
-	}
-
-	string server_key_hex() {
-		return string_to_hex(server_key);
-	}
-
 	string session_key() {
 		return session;
 	}
 }
+

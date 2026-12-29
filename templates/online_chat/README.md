@@ -2,16 +2,18 @@
 
 The old BGT online chat template, rebuilt on NVGT: the same shape as before (a name, a menu, a
 connection, a chat buffer with two channels, a message of the day read from a file on the server,
-join and leave sounds, a server information key), with the parts underneath replaced.
+join and leave sounds, a server information key), with the parts underneath replaced. It requires
+an engine with the `password_*` functions. `blinddevs/nvgt` `main` at `c7d6ed58` or later has them;
+plain upstream 0.90.0-dev does not, so the template will not compile against it.
 
 What is different from the original:
 
 - **No bgt_compat.** The engine's own `network` object carries the traffic, `show_window` opens the
   window, the string and clipboard functions are the engine's, and the BGT shim is not included at
   all.
-- **A password.** Names have accounts. A password is checked with SCRAM-SHA-256, which means it is
-  never sent, in clear or hashed, and the accounts file holds nothing that can be replayed as a
-  login.
+- **A password.** Names have accounts. A password is checked with SCRAM-SHA-256 over Argon2id, the
+  engine's own password hashing, which means it is never sent, in clear or hashed, and the accounts
+  file holds nothing that can be replayed as a login.
 - **Encryption.** Every packet after login is encrypted and signed. The engine's network object
   cannot do this itself; this template does it on the payload. What that does and does not protect
   is set out below, in plain words, because the difference matters.
@@ -23,13 +25,21 @@ What is different from the original:
 
 ## Running it
 
-You need NVGT 0.90.0-dev or newer. The template lives inside nvgt-libs and includes the menu module
-by relative path, so run it from here:
+You need an NVGT that has the `password_*` functions: blinddevs/nvgt `main` at `c7d6ed58` or newer.
+The released 0.90.0-dev build of 15 December 2026 does **not** have them, and the template will not
+compile against it. Build the engine from that branch, or wait for a release that carries it. Run both programs from the
+`templates/online_chat/` directory, because sounds and the accounts file are found relative to where
+you start them:
 
 ```
-nvgt templates/online_chat/server/server.nvgt
-nvgt templates/online_chat/client/client.nvgt
+nvgt server/server.nvgt
+nvgt client/client.nvgt
 ```
+
+Nothing else has to be installed. The menu module this uses (`dynamic_menu_pro`, the class these
+games carried as `m_pro.nvgt`) is in `include/` so the template builds on its own; it is the copy
+from sightless-coders/nvgt-libs, MIT, and you can replace it with a newer one without touching
+anything else.
 
 Start the server first. Then start two clients, or one client on another machine after changing
 `SERVER_HOST` in `config.nvgt`. Both programs keep their working directory, so `accounts.dat` and
@@ -80,7 +90,9 @@ Files, in the order they are worth reading:
 
 ```
 config.nvgt                 everything you might change, in one place
-shared/crypto.nvgt          HMAC-SHA256, PBKDF2, and the sealed packet
+include/dynamic_menu_pro.nvgt  the menu, from sightless-coders/nvgt-libs
+shared/crypto.nvgt          HMAC-SHA256 and the sealed packet
+shared/password.nvgt        the engine's Argon2id calls, base64, and the stored hash format
 shared/auth.nvgt            the login exchange, both sides
 shared/wire.nvgt            the line format, name rules, the chat line
 server/chat_server.nvgt     connections, logins, commands, broadcasts
@@ -94,28 +106,45 @@ main loop keeps its own pace and the interface stays responsive while a slow log
 
 ## How the password is checked
 
-This is SCRAM-SHA-256 (RFC 7677) without channel binding, and PBKDF2-HMAC-SHA256 (RFC 8018) for the
-hashing, implemented on top of the engine's `string_hash_sha256` because NVGT has no password
-hashing of its own. Both are checked against their published test vectors in
-`tests/online_chat_selftest.nvgt`; if either implementation drifts, that test fails.
+Two published schemes, nothing invented. The password is turned into 32 bytes by **Argon2id**
+(RFC 9106) through the engine's `password_derive`, and those 32 bytes are the input to
+**SCRAM-SHA-256** (RFC 7677) without channel binding, which is unchanged: ClientKey, ServerKey,
+StoredKey, the proofs and the session key are exactly what the RFC says.
+
+Argon2id is the part that matters for a stolen accounts file. It is memory hard, so guessing is
+expensive in a way a plain hash such as SHA-256 can never be, and every hash carries a fresh salt
+and the cost it was made with.
 
 1. The client sends the name.
-2. The server sends the account's salt, its work factor and a fresh 24 byte nonce. For a name it has
-   never seen it sends a new salt and says the account will be created.
-3. Both sides turn the password into a key with PBKDF2. The client sends a proof built from that key
-   and the nonce; the password itself never crosses the network, in any form.
-4. The server checks the proof against the two keys it stored, then sends its own proof back, which
-   the client checks. That last step is how the client knows it is talking to the server that knows
-   the password rather than to something pretending to be it.
+2. The server looks the name up and reads the salt and the three cost numbers out of the hash it has
+   stored, and sends them with a fresh 24 byte nonce. For a name it has never seen it invents a salt,
+   names the cost from `config.nvgt`, and says the account will be created.
+3. The client derives the 32 bytes with `password_derive` on exactly the salt and cost it was given,
+   and sends a proof built from them. The password never crosses the network, in any form, and the
+   derived bytes are never stored anywhere.
+4. The server checks the proof, then sends its own proof back, which the client checks. That last
+   step is how the client knows it is talking to the server that knows the password rather than to
+   something pretending to be it.
+5. For a new name the client also sends the hash to store, made with `password_hash` at the cost the
+   server named. The account is written only after that player has proved they know the password it
+   came from, so a registration that stops half way leaves nothing behind.
 
-The accounts file holds, per account: the name, the salt, the work factor and two derived keys. It
-does not hold the password, and it does not hold anything that can be replayed to log in as that
-player. Someone who reads it can pretend to be the server to that player, which is a different
-problem and is covered below.
+The accounts file holds, per account, one line: the name and that one hash string, which is what
+`password_hash` returns and what `password_verify` reads. There is no password in it and nothing that
+can be replayed to log in as that player. Someone who reads it can pretend to be the server to that
+player, which is a different problem and is covered below.
 
-The work factor is per account and is stored with it, so you can raise `PBKDF2_ITERATIONS` and old
-accounts keep working with the number they were made with. 30000 iterations took about 0.6 of a
-second on the machine this was written on.
+**Raising the cost does not lock anyone out.** The cost lives inside each stored hash, so the server
+always challenges with the cost that account was made at. When a player logs in with a hash cheaper
+than `config.nvgt` now asks for, the server asks for a fresh one after the login and replaces the
+record. That is the only moment it can be done, because only the client still has the password. It
+happens once, silently, and the player sees nothing.
+
+`tests/online_chat_selftest.nvgt` checks that a hash verifies with the right password and not a wrong
+one, that `password_derive` is deterministic and changes with the salt and the cost, that the stored
+string parses back into the parts it was made from, and that the whole exchange works from a stored
+hash and nothing else. The Argon2id implementation itself is the engine's, covered by its own case
+suite.
 
 ## What the encryption does, and what it does not
 
@@ -145,9 +174,9 @@ That is real encryption of the conversation. It is not TLS, and these are the th
 - **No forward secrecy.** One key per session, made from the password. If someone records a session
   and later learns the password, they can decrypt the recording.
 - **The registration packet is in the clear.** When a brand new account is created, the client sends
-  the two keys to store before any session key exists. An eavesdropper on that one packet gets what
-  the accounts file would have given them: the ability to impersonate the server to that player, not
-  to log in as them.
+  the hash to store before any session key exists. An eavesdropper on that one packet gets what the
+  accounts file would have given them: the ability to impersonate the server to that player, not to
+  log in as them.
 - **The accounts file is the crown jewel.** Keep it out of other people's hands. It cannot be used
   to log in as your players, but it can be used to impersonate your server to them.
 - **Metadata is visible.** Addresses, packet sizes and timing are not hidden, and a server can be
@@ -160,11 +189,13 @@ list of who is connected, so a player cannot type someone else's name and have i
 
 ## Sound
 
-The template ships without sound files. `SOUNDS_ENABLED = false` in `config.nvgt` runs it silently,
-and that is the default state of a fresh copy: every cue is skipped if its file is missing, so it
-starts and plays either way. Drop `.ogg` files into `client/sounds/` with the names in `config.nvgt`
-(`chat.ogg`, `online.ogg`, `offline.ogg`, `welcome.ogg`, `bufferbeep.ogg`, `menuclick.ogg`,
-`menuedge.ogg`, `menuenter.ogg`, `menumusic.ogg`) and the sounds come back with no code change.
+The nine cue files the original template shipped are in `client/sounds/`: `chat.ogg`,
+`online.ogg`, `offline.ogg`, `welcome.ogg`, `bufferbeep.ogg`, `menuclick.ogg`, `menuedge.ogg`,
+`menuenter.ogg` and `menumusic.ogg`. They are the same files, kept so the template sounds like the
+one it replaces. Replace them with your own or change the paths in `config.nvgt`.
+
+`SOUNDS_ENABLED = false` runs it silently, and every cue is skipped if its file is missing, so the
+template starts either way.
 
 One thing to know: a machine with no audio output device cannot run the client at all, because
 NVGT's menu module creates a sound object as soon as it runs and the engine throws when there is no
@@ -173,23 +204,29 @@ exits instead of dying with an engine exception. A server needs no audio device.
 
 ## Tests
 
+The selftest and loopback files are kept for the fork engine. They require an NVGT build with the
+`password_*` functions; `blinddevs/nvgt` `main` at `c7d6ed58` or later has them. For now, run these
+tests manually against a build of that engine using the commands below. CI for these tests is not
+wired up yet.
+
 Two headless scripts, both run with the NVGT you built the template with:
 
 ```
-nvgt templates/online_chat/tests/online_chat_selftest.nvgt
-nvgt templates/online_chat/tests/online_chat_loopback.nvgt
+nvgt tests/online_chat_selftest.nvgt
+nvgt tests/online_chat_loopback.nvgt
 ```
 
-`online_chat_selftest.nvgt` checks the security code against published vectors: SHA-256 of "abc",
-HMAC-SHA256 test cases 1 to 3 from RFC 4231, and PBKDF2-HMAC-SHA256 with 1, 2 and 4096 iterations
-plus a 40 byte key. It also checks that a sealed packet opens, that a different key cannot open it,
-that the same message sealed twice gives different packets, that a changed or truncated packet is
-rejected, and it walks the whole login exchange both ways, including a wrong password, a proof
-offered for a different name, and a new account that is created and then logged into again.
+`online_chat_selftest.nvgt` runs 83 checks. Against published vectors: SHA-256 of "abc", HMAC-SHA256
+cases 1 to 3 from RFC 4231, and base64 from RFC 4648. Against the engine: that a hash verifies with
+the right password and not a wrong one, that `password_derive` is deterministic and changes with the
+salt and the cost, that a stored hash parses back into the salt, cost and tag it was made from, and
+that a hash made at a cheaper cost is flagged for a rehash. Then the sealed packet checks, and the
+whole login exchange both ways, including a wrong password, a proof offered for a different name, a
+new account that is created and logged into again, and the rehash upgrade.
 
 `online_chat_loopback.nvgt` starts the real server and real clients in one process and talks to them
-over 127.0.0.1: two logins, an account created on disk, a chat message delivered, an action
-delivered, a wrong password refused, a duplicate name refused, join and leave messages, server
+over 127.0.0.1: 29 checks, two logins, an account created on disk, a chat message delivered, an
+action delivered, a wrong password refused, a duplicate name refused, join and leave messages, server
 information, and a check that the accounts file holds no password.
 
 What these cannot check is anything that needs a screen reader, a speaker, a real keyboard or two
@@ -204,5 +241,6 @@ buffer with two channels, a message of the day, join and leave sounds. Its netwo
 **Amir Ramezani's** `net` class, which sat on BGT's network object; it is not used here, because
 NVGT's own `network` object does the same job directly.
 
-The menu is `include/dynamic_menu_pro.nvgt` from this repository, which is the M Pro 2.8 class these
-games carried, with its bugs fixed and its blocking fade replaced.
+The menu is `include/dynamic_menu_pro.nvgt`, the M Pro 2.8 class these games carried, with its bugs
+fixed and its blocking fade replaced. It is the copy from sightless-coders/nvgt-libs (MIT).
+

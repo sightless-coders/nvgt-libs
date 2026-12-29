@@ -54,3 +54,4 @@ void play_menu_sound(const string&in path) {
 	if(@cue_pool is null) @cue_pool = sound_pool();
 	cue_pool.play_stationary(path, false, false);
 }
+

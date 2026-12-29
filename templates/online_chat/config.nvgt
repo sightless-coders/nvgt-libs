@@ -30,11 +30,17 @@ const uint8 MAX_CHANNELS = 3;
 // once your regulars have accounts and you do not want strangers making new ones.
 const bool ALLOW_NEW_ACCOUNTS = true;
 
-// How much work hashing a new account's password costs, in PBKDF2 iterations. Higher is harder to
-// crack and slower to log in with: 30000 iterations took about 0.6 of a second on the machine this
-// was written on, and a slower machine will take longer. It is stored per account, so raising it
-// only affects accounts made afterwards.
-const uint PBKDF2_ITERATIONS = 30000;
+// How much work a password costs, as Argon2id parameters: KiB of memory, passes over it, and lanes.
+// These are the engine's own defaults, which are the minimum the OWASP password storage guidance
+// gives, so leaving them alone is the right answer for most games. Raising them is a decision, not a
+// free win: memory is per login attempt at once, and the server pays it too.
+//
+// The numbers travel inside every stored hash, so raising them here does not lock anyone out. The
+// server reads the old cost out of the hash it stored, and the next time that player logs in their
+// hash is quietly replaced with one at the new cost.
+const uint ARGON2_MEMORY_KIB = 19456;
+const uint ARGON2_ITERATIONS = 2;
+const uint ARGON2_PARALLELISM = 1;
 
 // ---- files on the server ------------------------------------------------------------------------
 
@@ -43,8 +49,9 @@ const string MOTD_FILE = "motd.svr";
 
 // ---- sound --------------------------------------------------------------------------------------
 
-// Set this to false to run with no sound files at all: every sound is then skipped, and nothing
-// else changes. The template ships without the files.
+// Set this to false to run with no sound at all: every cue is then skipped and nothing else
+// changes. The nine files below are in client/sounds/, copied from the original template; replace
+// them with your own or change the paths.
 const bool SOUNDS_ENABLED = true;
 const string SOUND_CHAT = "sounds/chat.ogg";
 const string SOUND_JOIN = "sounds/online.ogg";
@@ -55,3 +62,4 @@ const string SOUND_CLICK = "sounds/menuclick.ogg";
 const string SOUND_EDGE = "sounds/menuedge.ogg";
 const string SOUND_ENTER = "sounds/menuenter.ogg";
 const string SOUND_MUSIC = "sounds/menumusic.ogg";
+

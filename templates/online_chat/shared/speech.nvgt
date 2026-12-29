@@ -21,3 +21,4 @@ void say(const string&in text, bool interrupt = true) {
 	if(interrupt) speech_voice.speak_interrupt(text);
 	else speech_voice.speak(text);
 }
+
