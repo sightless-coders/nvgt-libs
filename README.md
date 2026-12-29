@@ -431,7 +431,8 @@ there. `music` is now created in `add_music()`. That is what lets the selftest b
   were `enable_numbers`, `enable_side_scrolling` and `enable_multi_letter_navigation`. A second menu
   inherited the first one's.
 
-The class surface is the original's, name for name and arity for arity, with `get_item_letter(item)`
+The class surface is the original's, name for name and arity for arity, including both forms of `run()`
+the family uses (with and without a starting position), with `get_item_letter(item)`
 added because the selftest needs to read what first letter navigation will match, and because a game
 announcing a key needs it too. The fields are public as they were, including `menu_position`, which
 games read from their own code while a menu is up.
@@ -459,7 +460,7 @@ menu.wrap = true;
 int choice = menu.run_extended("Main menu", true, 1, true);
 ```
 
-`tests/dynamic_menu_pro_selftest.nvgt` runs 46 checks and needs no window, no key press and no audio
+`tests/dynamic_menu_pro_selftest.nvgt` runs 48 checks and needs no window, no key press and no audio
 device: the item list and its names, the letter from a filename, from text, from a given key and
 from no text at all, the activate flag and the letter round trip through the menu's own arrays, `reset(true)`
 clearing the sounds and the three flags it used to leave, a partial reset keeping the settings, the pan mapping at one item and at five, the sound guard on an

@@ -119,6 +119,11 @@ void main() {
 	check("so can a tts object", hooks.set_tts_object(null));
 	check("and a callback", hooks.set_callback(null, ""));
 	check("there is either a screen reader or there is not", hooks.active_sr() <= 1);
+	// both forms of the call the family uses; neither can run without keys, so this checks that they
+	// resolve and refuse an empty menu rather than returning something
+	dynamic_menu_pro calls;
+	check("run with two arguments resolves", calls.run("", false) == -1);
+	check("and run with a starting position resolves", calls.run("", false, 1) == -1);
 
 	// the two hooks a game replaces
 	check("the text hook passes text through when it is empty", dmp_translate("Some text") == "Some text");

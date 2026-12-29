@@ -412,6 +412,12 @@ class dynamic_menu_pro {
 		return run_extended(intro, is_intro_tts, 0, false);
 	}
 
+	// The family has a third form of this call, with a starting position, which some copies carry and
+	// their games call. It is the same menu with the first item spoken when nothing else is chosen.
+	int run(const string &in intro, bool is_intro_tts, int start_position) {
+		return run_extended(intro, is_intro_tts, start_position, true);
+	}
+
 	int run_extended(const string &in intro, bool is_intro_tts, int start_position, bool auto_speak_first) {
 		if(running) return -1;
 		int item_count = item_list.length();
