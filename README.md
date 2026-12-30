@@ -143,6 +143,12 @@ void main() {
 `tests/cards_selftest.nvgt` checks the deck, the card values and the ace rule, and runs in
 CI with the other selftests.
 
+The module is Soham Mondal's, written in 2025; see `CREDITS.md`. One thing its own header
+overstates: it says the classes are useful for games like Uno, but this is a standard
+52-card deck with four suits and thirteen ranks, and Uno needs its own card type with
+colours and action cards. The header's list is what the deck can be used to play, not what
+is implemented here.
+
 ## collider
 
 Grid colliders for a tile-based game: rectangles on the map that a player can bump into.
