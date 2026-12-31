@@ -1,0 +1,41 @@
+// ngt_bindings_selftest.nvgt - headless checks for the NGT bindings with no speech include.
+// Run with: nvgt -I include tests/ngt_bindings_selftest.nvgt
+//
+// This exists because the bindings were split out of ngt_compat.nvgt on 31 December 2026: a
+// project that ships its own copy of the BGT form library cannot take NVGT's speech.nvgt, so the
+// converter includes this file and its own speech copy instead. That only works if these bindings
+// compile and work on their own, with speech.nvgt nowhere in the module, which is what this checks.
+// If someone puts the speech include back into ngt_bindings.nvgt, the collision it was split out to
+// avoid returns and this test still passes - so the guard is the missing include, not a check here.
+#include "../include/ngt_bindings.nvgt"
+
+using namespace ngt_compat;
+
+int failures = 0;
+
+void check(string name, bool ok) {
+	if (ok) print("PASS " + name);
+	else { print("FAIL " + name); failures++; }
+}
+
+void check_near(string name, double got, double want) {
+	bool ok = abs(got - want) < 0.001;
+	if (ok) print("PASS " + name);
+	else { print("FAIL " + name + " got " + got + " want " + want); failures++; }
+}
+
+void main() {
+	check("SDLK_ESCAPE is NVGT's escape", SDLK_ESCAPE == KEY_ESCAPE);
+	check("SDLK_LEFT is NVGT's left", SDLK_LEFT == KEY_LEFT);
+	check("SDLK_a is NVGT's A", SDLK_a == KEY_A);
+	delay(1);
+	check("delay does not throw", true);
+	check_near("pan centre", ngt_pan_for(0.0, 10.0, 0.0), 0.0);
+	check_near("pan right", ngt_pan_for(3.0, 10.0, 0.0), 30.0);
+	check_near("volume at the source", ngt_volume_for(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.0, 0.0), 0.0);
+	check_near("volume counts each axis", ngt_volume_for(0.0, 0.0, 0.0, 3.0, 4.0, 0.0, 1.0, 0.0), -7.0);
+	check_near("pitch behind", ngt_pitch_for(-1.0, 20.0, 100.0), 80.0);
+	check("a null sound is ignored", !ngt_load_from_memory(null, "x.ogg"));
+	println(failures == 0 ? "ALL CHECKS PASSED" : ("FAILURES: " + failures));
+	exit(failures == 0 ? 0 : 1);
+}
