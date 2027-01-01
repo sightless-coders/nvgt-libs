@@ -209,13 +209,10 @@ bool IniWrite(const string&in filename, const string&in section, const string&in
 // --- BGT engine builtins that NVGT does not provide ---
 // These are shims, not BGT behaviour: a game that used them to pick a sound
 // device or a screen reader library path gets the NVGT default instead.
-array<string>@ list_sound_devices() {
-	array<string>@ devices = array<string>();
-	return devices;
-}
-bool open_sound_device(int device) {
-	return true;
-}
+// list_sound_devices and open_sound_device are not declared here any more: NVGT's own bgt_compat
+// provides both, and a copy beside it is a duplicate declaration that stops a converted tree at
+// compile time. The engine's versions are the honest ones as well - a stub answered "no sound
+// devices" and "switched", which is worse than the error.
 bool screen_reader_set_library_path(int reader, const string& in path) {
 	return true;
 }
