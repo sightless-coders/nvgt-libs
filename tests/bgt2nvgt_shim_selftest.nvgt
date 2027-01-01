@@ -26,9 +26,9 @@ void main() {
 	check("a string array counts", get_length(words) == 2);
 
 	// Number as text, the way BGT wrote it.
-	check("zero", number_to_hex_string(0) == "0");
-	check("sixteen", number_to_hex_string(16) == "10");
-	check("a thousand", number_to_hex_string(1000) == "3E8");
+	check("zero", number_to_hex_string_bgt(0) == "0");
+	check("sixteen", number_to_hex_string_bgt(16) == "10");
+	check("a thousand", number_to_hex_string_bgt(1000) == "3E8");
 
 	// The trim a saved file passes through.
 	// This one was broken until 27 December: the comparison inside it was against character codes

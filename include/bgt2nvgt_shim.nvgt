@@ -219,7 +219,11 @@ bool open_sound_device(int device) {
 bool screen_reader_set_library_path(int reader, const string& in path) {
 	return true;
 }
-string number_to_hex_string(double n) {
+// NVGT's own bgt_compat.nvgt declares number_to_hex_string from 31 December 2026 on, and a copy
+// under the same name beside it stops every converted tree at compile time. This copy is kept
+// under a name of its own: the engine's version is what converted code calls, and this one exists
+// only so the shim's own selftest can check the rendering it used to provide.
+string number_to_hex_string_bgt(double n) {
 	int v = int(n);
 	string digits = "0123456789ABCDEF";
 	string res = "";
